@@ -2021,7 +2021,7 @@ def _process_pdf(file_info, lang_choice):
                     qs.append({"id": f"q_{num}", "number": num, "text": stem, "type": "checkbox",
                                "options": CHECKBOX_LABELS[num], "default": defaults.get(num, [])})
                 nq += 1
-            domains.append({"name": DOMAIN_TITLES[dnum], "questions": qs})
+            domains.append({"num": dnum, "name": DOMAIN_TITLES[dnum], "questions": qs})
         parsed_domains.set(domains)
         n_blank = sum(1 for n in RADIO_FIELDS if defaults.get(n) is None)
 
@@ -2902,5 +2902,9 @@ def _render_dynamic_form():
                 default = q["default"] if isinstance(q["default"], list) else []
                 items.append(core_ui.input_checkbox_group(
                     q["id"], label_html, choices=q["options"], selected=default, width="100%"))
-        ui.insert_ui(core_ui.card(core_ui.card_header(d["name"]), *items),
+        col = SERIES_COLORS.get(d.get("num"), "#455a64")     # same domain colours as Trends charts
+        header = core_ui.card_header(
+            d["name"], style=f"background:{col}1f;border-left:6px solid {col};"
+                             f"font-weight:700;{_PRINT_EXACT}")
+        ui.insert_ui(core_ui.card(header, *items),
                      selector="#dynamic_form_container", where="beforeEnd")
