@@ -1961,35 +1961,119 @@ field_dump = reactive.value([])
 form_locked = reactive.value(True)
 reset_counter = reactive.value(0)
 item_stems = reactive.value({})          # {item_num: localized stem} from the sidebar PDF
+pdf_files = reactive.value([])           # every PDF uploaded in the sidebar (compiled together)
+conflict_choices = reactive.value({})    # {item_num: uid of the file whose answer the user picked}
+_pdf_uid = {"n": 0}
 
 ts_records = reactive.value([])          # assessments uploaded on the Trends tab
 _ts_uid = {"n": 0}                       # per-session id counter for date inputs
 
-def _process_pdf(file_info, lang_choice):
+def _norm_answer(num, val):
+    """Comparable form of one item's answer; None means unanswered.
+    An empty checkbox selection can't be told apart from 'skipped', so it counts as unanswered."""
+    if CANONICAL[num]["type"] == "ypn":
+        return val if val in ("yes", "partial", "no") else None
+    val = [str(v) for v in (val or [])]
+    return tuple(sorted(val)) if val else None
+
+def _answer_text(num, val):
+    """Human-readable answer for the conflict panel."""
+    if CANONICAL[num]["type"] == "ypn":
+        return {"yes": "Yes", "partial": "Partial", "no": "No"}.get(val, "Not answered")
+    if num == 6:
+        return "; ".join(SIX_A_LABELS[int(i)] for i in val if 0 <= int(i) < len(SIX_A_LABELS))
+    if num == 35:
+        return "Activities " + ", ".join(sorted(val))
+    return "; ".join(val)
+
+def _read_pdf_file(fi):
+    """Read one sidebar upload. Field values are language-independent, so they are read once."""
+    _pdf_uid["n"] += 1
+    rec = {"uid": _pdf_uid["n"], "name": fi["name"], "size": fi.get("size", 0), "pages": 0,
+           "text": "", "fields": [], "recognized": False, "error": "",
+           "defaults": {}, "special": {}, "n_answered": 0}
     try:
-        path = file_info["datapath"]
-        reader = PdfReader(path)
-        text = "\n".join((p.extract_text() or "") for p in reader.pages)
-        lang = lang_choice if lang_choice and lang_choice != "auto" else detect_language(text)
+        reader = PdfReader(fi["datapath"])
+        rec["pages"] = len(reader.pages)
+        rec["text"] = "\n".join((pg.extract_text() or "") for pg in reader.pages)
+        rec["fields"] = dump_fields(reader)
+        if schema_applies(reader):
+            _opts, defaults, special = read_by_schema(reader)
+            rec.update(recognized=True, defaults=defaults, special=special,
+                       n_answered=sum(1 for n in CANONICAL
+                                      if _norm_answer(n, defaults.get(n)) is not None))
+    except Exception as e:
+        rec["error"] = f"Could not read file: {e}"
+    return rec
+
+def merge_pdf_answers(files, choices):
+    """Compile answers from several recognized G-ASET PDFs into one assessment.
+    Where files disagree, the user's pick wins; until they pick, the newest upload is used."""
+    good = [f for f in files if f["recognized"]]
+    defaults, sources, conflicts = {}, {}, {}
+    for num in CANONICAL:
+        answered = [(f, _norm_answer(num, f["defaults"].get(num))) for f in good]
+        answered = [(f, a) for f, a in answered if a is not None]
+        if not answered:
+            defaults[num] = None if CANONICAL[num]["type"] == "ypn" else []
+            sources[num] = []
+            continue
+        distinct = {a for _f, a in answered}
+        src = answered[-1][0]                                  # newest upload
+        if len(distinct) > 1:
+            uids = [f["uid"] for f, _a in answered]
+            pick = choices.get(num)
+            resolved = pick in uids
+            if resolved:
+                src = next(f for f, _a in answered if f["uid"] == pick)
+            conflicts[num] = {"options": [(f["uid"], f["name"], f["defaults"][num]) for f, _a in answered],
+                              "pick": src["uid"], "resolved": resolved}
+        chosen = _norm_answer(num, src["defaults"].get(num))
+        val = src["defaults"].get(num)
+        defaults[num] = list(val) if isinstance(val, list) else val
+        sources[num] = [f["uid"] for f, a in answered if a == chosen]
+
+    letters35 = set(defaults.get(35) or [])
+    six_c = [f["special"].get("6C") for f in good]
+    special = {
+        6: list(defaults.get(6) or []),
+        "35A": [l in letters35 for l in THIRTYFIVE_LETTERS],
+        35: len(letters35),
+        # 6C has no separate "No" answer in the PDF, so any file reporting a leader counts
+        "6C": True if True in six_c else (False if False in six_c else None),
+    }
+    n_blank = sum(1 for n in RADIO_FIELDS if defaults.get(n) is None)
+    return {"defaults": defaults, "special": special, "sources": sources,
+            "conflicts": conflicts, "n_blank": n_blank, "good": good}
+
+@reactive.calc
+def pdf_merge():
+    return merge_pdf_answers(pdf_files.get(), conflict_choices.get())
+
+def _rebuild_assessment(lang_choice):
+    """Rebuild the Assessment form from every uploaded PDF."""
+    files = pdf_files.get()
+    try:
+        field_dump.set([dict(r, file=f["name"]) for f in files for r in f["fields"]])
+        if not files:
+            pdf_meta.set(None); parsed_domains.set([])
+            geo_defaults.set({}); pdf_special.set({}); item_stems.set({})
+            return
+        with reactive.isolate():
+            merged = merge_pdf_answers(files, conflict_choices.get())
+        good = merged["good"]
+        base = good[0] if good else files[0]
+        lang = lang_choice if lang_choice and lang_choice != "auto" else detect_language(base["text"])
         current_lang.set(lang)
         cfg = LANGS[lang]
-
-        field_dump.set(dump_fields(reader))
-        recognized = schema_applies(reader)
-
-        if not recognized:
-            parsed_domains.set([])
-            geo_defaults.set({}); pdf_special.set({})
-            pdf_meta.set({"name": file_info["name"], "size": file_info["size"],
-                          "pages": len(reader.pages), "lang": cfg["name"],
-                          "recognized": False, "n_fields": len(field_dump.get())})
+        if not good:
+            parsed_domains.set([]); geo_defaults.set({}); pdf_special.set({})
+            pdf_meta.set({"name": files[0]["name"], "lang": cfg["name"], "recognized": False})
             return
 
-        options, defaults, special = read_by_schema(reader)
-        geo_defaults.set(defaults)
-        pdf_special.set(special)
-
-        stems = parse_stems_all(text, cfg)
+        geo_defaults.set(merged["defaults"])
+        pdf_special.set(merged["special"])
+        stems = parse_stems_all(base["text"], cfg)
         item_stems.set(stems)
         radio_choices = {
             "yes": next((c for c in ["Sí", "Si", "Yes", "Oui", "Sim"]
@@ -2003,35 +2087,38 @@ def _process_pdf(file_info, lang_choice):
             qs = []
             for num in items:
                 meta = CANONICAL[num]
-                stem = stems.get(num, f"{num}.")
                 if num == 6:
                     qs.append({"id": "q_6", "number": 6, "type": "checkbox",
                                "text": TABLE_ITEM_TEXT[6], "hint": TABLE_ITEM_HINT[6],
-                               "options": SIX_A_CHOICES,
-                               "default": [str(i) for i in defaults.get(6, [])]})
+                               "options": SIX_A_CHOICES})
                 elif num == 35:
                     qs.append({"id": "q_35", "number": 35, "type": "checkbox",
                                "text": TABLE_ITEM_TEXT[35], "hint": TABLE_ITEM_HINT[35],
-                               "options": THIRTYFIVE_CHOICES,
-                               "default": list(defaults.get(35, []))})
+                               "options": THIRTYFIVE_CHOICES})
                 elif meta["type"] == "ypn":
-                    qs.append({"id": f"q_{num}", "number": num, "text": stem, "type": "radio",
-                               "options": radio_choices, "default": defaults.get(num)})
+                    qs.append({"id": f"q_{num}", "number": num, "text": stems.get(num, f"{num}."),
+                               "type": "radio", "options": radio_choices})
                 else:
-                    qs.append({"id": f"q_{num}", "number": num, "text": stem, "type": "checkbox",
-                               "options": CHECKBOX_LABELS[num], "default": defaults.get(num, [])})
+                    qs.append({"id": f"q_{num}", "number": num, "text": stems.get(num, f"{num}."),
+                               "type": "checkbox", "options": CHECKBOX_LABELS[num]})
                 nq += 1
             domains.append({"num": dnum, "name": DOMAIN_TITLES[dnum], "questions": qs})
         parsed_domains.set(domains)
-        n_blank = sum(1 for n in RADIO_FIELDS if defaults.get(n) is None)
-
-        pdf_meta.set({"name": file_info["name"], "size": file_info["size"],
-                      "pages": len(reader.pages), "lang": cfg["name"], "recognized": True,
-                      "n_fields": len(field_dump.get()), "n_questions": nq, "n_blank": n_blank})
+        pdf_meta.set({"name": good[0]["name"] if len(good) == 1
+                              else f"Compiled assessment ({len(good)} PDFs)",
+                      "files": [f["name"] for f in good], "lang": cfg["name"], "recognized": True,
+                      "n_questions": nq, "n_blank": merged["n_blank"]})
     except Exception as e:
         import traceback
         pdf_meta.set({"error": f"{e}\n{traceback.format_exc()}"})
         parsed_domains.set([]); geo_defaults.set({}); pdf_special.set({})
+
+def _push_form_value(num, val):
+    """Set one Assessment input to a (merged) PDF value without re-rendering the form."""
+    if CANONICAL[num]["type"] == "ypn":
+        core_ui.update_radio_buttons(f"q_{num}", selected=val if val else BLANK)
+    else:
+        core_ui.update_checkbox_group(f"q_{num}", selected=[str(v) for v in (val or [])])
 
 def _load_trend_file(fi):
     """Score one uploaded file (PDF or scores CSV) for the Trends tab."""
@@ -2064,26 +2151,58 @@ def _load_trend_file(fi):
 @reactive.effect
 @reactive.event(input.pdf_file)
 def _on_upload():
-    f = input.pdf_file()
-    if not f:
-        return
+    new = input.pdf_file() or []
+    files = list(pdf_files.get())
+    seen = {(f["name"], f["size"]) for f in files}
+    added = False
+    for fi in new:
+        if (fi["name"], fi.get("size", 0)) in seen:
+            continue
+        files.append(_read_pdf_file(fi))
+        added = True
+    if added:
+        pdf_files.set(files)
+        _rebuild_assessment(_lang_choice())
+
+def _lang_choice():
     try:
-        lang_choice = input.lang_override()
+        return input.lang_override()
     except Exception:
-        lang_choice = "auto"
-    _process_pdf(f[0], lang_choice)
+        return "auto"
 
 @reactive.effect
 @reactive.event(input.lang_override)
 def _on_lang_change():
-    f = input.pdf_file()
-    if not f:
-        return
-    try:
-        lang_choice = input.lang_override()
-    except Exception:
-        lang_choice = "auto"
-    _process_pdf(f[0], lang_choice)
+    if pdf_files.get():
+        _rebuild_assessment(_lang_choice())
+
+@reactive.effect
+@reactive.event(input.pdf_remove)
+def _on_pdf_remove():
+    uid = input.pdf_remove()
+    pdf_files.set([f for f in pdf_files.get() if f["uid"] != uid])
+    conflict_choices.set({n: u for n, u in conflict_choices.get().items() if u != uid})
+    _rebuild_assessment(_lang_choice())
+
+@reactive.effect
+@reactive.event(input.pdf_clear)
+def _on_pdf_clear():
+    pdf_files.set([])
+    conflict_choices.set({})
+    _rebuild_assessment(_lang_choice())
+
+@reactive.effect
+@reactive.event(input.conf_pick)
+def _on_conflict_pick():
+    msg = input.conf_pick() or {}
+    num, uid = int(msg["num"]), int(msg["uid"])
+    choices = dict(conflict_choices.get())
+    choices[num] = uid
+    conflict_choices.set(choices)
+    merged = merge_pdf_answers(pdf_files.get(), choices)
+    geo_defaults.set(merged["defaults"])
+    pdf_special.set(merged["special"])
+    _push_form_value(num, merged["defaults"][num])
 
 @reactive.effect
 @reactive.event(input.toggle_lock)
@@ -2193,7 +2312,7 @@ async def _do_export():
         cover = {
             "title": "G-ASET Antibiotic Stewardship Assessment Report",
             "rows": [["Facility", facility or "—"],
-                     ["Source PDF", meta.get("name", "—")],
+                     ["Source PDF(s)", ", ".join(meta.get("files") or []) or "—"],
                      ["Language", meta.get("lang", "—")],
                      ["Overall score", overall],
                      ["Generated", stamp],
@@ -2305,6 +2424,9 @@ async def _push_badges():
     _ = reset_counter.get()
     per, _d, _e, _t = all_scores()
     vals = form_values()
+    merged = pdf_merge()
+    multi = len(merged["good"]) > 1
+    pos = {f["uid"]: i for i, f in enumerate(pdf_files.get(), 1)}
     session = get_current_session()
     if session is None:
         return
@@ -2316,6 +2438,16 @@ async def _push_badges():
             html = "—"
         else:
             html = f"{e:g} / {p:g}" + (" · blank" if blank else "")
+            if multi:
+                edited = _norm_answer(num, vals.get(num)) != _norm_answer(num, merged["defaults"].get(num))
+                srcs = merged["sources"].get(num) or []
+                if edited:
+                    html += " · ✎ edited"
+                elif srcs:
+                    html += " · 📄" + ",".join(str(pos[u]) for u in srcs if u in pos)
+                c = merged["conflicts"].get(num)
+                if c and not c["resolved"]:
+                    html += " · ⚠️ conflict"
         items[f"badge_q_{num}"] = {"html": html,
                                    "bg": "#757575" if blank else score_color(e, p)}
     await session.send_custom_message("update_badges", {"items": items})
@@ -2328,7 +2460,10 @@ with ui.sidebar():
     def sidebar_title():
         return core_ui.h4(LANGS[current_lang.get()]["ui_upload"])
 
-    ui.input_file("pdf_file", "PDF", accept=[".pdf"], multiple=False)
+    ui.input_file("pdf_file", "PDF(s)", accept=[".pdf"], multiple=True)
+    core_ui.tags.small("Upload one or more G-ASET PDFs. Partially completed forms are combined "
+                       "into one facility assessment; files are added to the current set.",
+                       class_="text-muted d-block mb-2")
     ui.input_select("lang_override", "Language / Idioma / Langue / Idioma:",
                     choices={"auto": "Auto-detect", **{c: v["name"] for c, v in LANGS.items()}},
                     selected="auto")
@@ -2363,30 +2498,117 @@ with ui.navset_card_tab(id="main_tabs"):
             @render.ui
             def pdf_status():
                 meta = pdf_meta.get()
+                files = pdf_files.get()
                 cfg = LANGS[current_lang.get()]
-                
-                if meta is None:
+
+                if not files:
                     return core_ui.p(cfg["ui_no_pdf"], class_="text-muted")
-                if "error" in meta:
+                if meta and "error" in meta:
                     return core_ui.tags.pre(meta["error"], style="color:red; white-space:pre-wrap;")
-                if not meta.get("recognized"):
+                n_items = len(CANONICAL)
+                rows = []
+                for i, f in enumerate(files, 1):
+                    if f["recognized"]:
+                        status = f"✅ {f['n_answered']} of {n_items} items answered"
+                    elif f["error"]:
+                        status = f"❌ {f['error']}"
+                    else:
+                        status = "❌ Not recognized as the standard G-ASET fillable form — ignored"
+                    rows.append(core_ui.tags.tr(
+                        core_ui.tags.td(core_ui.tags.button(
+                            "✕", type="button", class_="btn btn-outline-danger btn-sm py-0",
+                            title=f"Remove {f['name']}", aria_label=f"Remove {f['name']}",
+                            onclick=f"Shiny.setInputValue('pdf_remove', {f['uid']}, {{priority: 'event'}})")),
+                        core_ui.tags.td(f"📄{i}", style="white-space:nowrap;"),
+                        core_ui.tags.td(f["name"], style="word-break:break-all;"),
+                        core_ui.tags.td(str(f["pages"]), style="text-align:center;"),
+                        core_ui.tags.td(core_ui.tags.small(status))))
+                table = core_ui.tags.table(
+                    core_ui.tags.thead(core_ui.tags.tr(
+                        core_ui.tags.th(""), core_ui.tags.th("#"), core_ui.tags.th("File"),
+                        core_ui.tags.th("Pages"), core_ui.tags.th("Status"))),
+                    core_ui.tags.tbody(*rows),
+                    class_="table table-sm align-middle mb-2", style="font-size:0.9em;")
+                clear_btn = core_ui.tags.button(
+                    "🗑 Remove all PDFs", type="button", class_="btn btn-outline-danger btn-sm",
+                    onclick="Shiny.setInputValue('pdf_clear', Date.now(), {priority: 'event'})")
+
+                merged = pdf_merge()
+                good = merged["good"]
+                if not good:
                     hint = " See the Diagnostics tab." if SHOW_DIAGNOSTICS else ""
-                    return core_ui.TagList(
-                        core_ui.p(core_ui.strong("File: "), meta["name"], " | ",
-                            core_ui.strong("Pages: "), str(meta["pages"])),
-                        core_ui.p("⚠️ This PDF was not recognized as the standard G-ASET fillable form "
-                            f"(found {meta.get('n_fields', 0)} fields, but not the expected names). "
-                            f"Scoring is unavailable.{hint}",
-                            style="color:#c62828; font-weight:600;"))
-                n_blank = meta.get("n_blank", 0)
-                return core_ui.TagList(
-                    core_ui.p(core_ui.strong("File: "), meta["name"], " | ",
-                            core_ui.strong("Pages: "), str(meta["pages"]), " | ",
-                            core_ui.strong("Size: "), f"{meta['size']:,} bytes"),
-                    core_ui.p(f"⚠️ {n_blank} Yes/Partial/No item(s) were blank in the PDF. They are marked "
-                            f"“Not answered” (gray badge) and score 0.",
-                            style="color:#ef6c00;font-weight:600;") if n_blank else None,
-                )
+                    return core_ui.TagList(table, core_ui.p(
+                        f"⚠️ None of the uploaded PDFs is the standard G-ASET fillable form. "
+                        f"Scoring is unavailable.{hint}", style="color:#c62828; font-weight:600;"),
+                        clear_btn)
+                n_answered = sum(1 for n in CANONICAL if merged["sources"].get(n))
+                n_conf = len(merged["conflicts"])
+                n_open = sum(1 for c in merged["conflicts"].values() if not c["resolved"])
+                summary = None
+                if len(good) > 1:
+                    conf_txt = ""
+                    if n_conf:
+                        conf_txt = (f" · ⚠️ {n_open} conflict(s) need review" if n_open
+                                    else f" · ✅ {n_conf} conflict(s) resolved")
+                    summary = core_ui.p(
+                        core_ui.strong(f"Compiled from {len(good)} PDFs: "),
+                        f"{n_answered} of {n_items} items answered{conf_txt}. "
+                        "Each score badge shows which file (📄#) supplied the answer.",
+                        class_="mb-1")
+                n_blank = merged["n_blank"]
+                blank = core_ui.p(
+                    f"⚠️ {n_blank} Yes/Partial/No item(s) were blank in "
+                    + ("the PDF" if len(good) == 1 else "every PDF")
+                    + ". They are marked “Not answered” (gray badge) and score 0.",
+                    style="color:#ef6c00;font-weight:600;") if n_blank else None
+                return core_ui.TagList(table, summary, blank, clear_btn)
+
+        @render.ui
+        def pdf_conflicts():
+            merged = pdf_merge()
+            conf = merged["conflicts"]
+            if not conf:
+                return None
+            pos = {f["uid"]: i for i, f in enumerate(pdf_files.get(), 1)}
+            stems = item_stems.get()
+            n_open = sum(1 for c in conf.values() if not c["resolved"])
+            blocks = []
+            for num in sorted(conf):
+                c = conf[num]
+                stem = TABLE_ITEM_TEXT.get(num) if num in (6, 35) else stems.get(num, f"Item {num}")
+                opts = []
+                for uid, name, val in c["options"]:
+                    in_use = uid == c["pick"]
+                    if in_use and c["resolved"]:
+                        action = core_ui.span("✓ In use", style="color:#2e7d32;font-weight:600;")
+                    else:
+                        action = core_ui.tags.button(
+                            "Confirm this answer" if in_use else "Use this answer", type="button",
+                            class_="btn btn-sm " + ("btn-warning" if in_use else "btn-outline-primary"),
+                            onclick=f"Shiny.setInputValue('conf_pick', {{num: {num}, uid: {uid}}}, "
+                                    f"{{priority: 'event'}})")
+                    opts.append(core_ui.tags.tr(
+                        core_ui.tags.td(f"📄{pos.get(uid, '?')} {name}",
+                                        style="word-break:break-all;width:35%;"),
+                        core_ui.tags.td(_answer_text(num, val)),
+                        core_ui.tags.td(action, style="white-space:nowrap;text-align:right;"),
+                        style="background:#f1f8e9;" if in_use else None))
+                status = (core_ui.span("✅ resolved", style="color:#2e7d32;") if c["resolved"]
+                          else core_ui.span("⚠️ using newest file until confirmed", style="color:#ef6c00;"))
+                blocks.append(core_ui.div(
+                    core_ui.p(core_ui.strong(f"Item {num}: "), _truncate(str(stem), 160), " — ", status,
+                              class_="mb-1"),
+                    core_ui.tags.table(core_ui.tags.tbody(*opts),
+                                       class_="table table-sm align-middle mb-3", style="font-size:0.9em;")))
+            header = (f"⚠️ {n_open} of {len(conf)} answer conflict(s) need review" if n_open
+                      else f"✅ All {len(conf)} answer conflict(s) resolved")
+            return core_ui.card(
+                core_ui.card_header(header, style="background:#fff3cd;" if n_open else "background:#e8f5e9;"),
+                core_ui.p("These items were answered differently in different PDFs. Choose the answer "
+                          "that reflects the facility; your choice updates the form and all scores.",
+                          class_="text-muted small"),
+                *blocks)
+
         core_ui.div(id="dynamic_form_container")
 
         
@@ -2863,9 +3085,9 @@ with ui.navset_card_tab(id="main_tabs"):
                 def download_field_dump():
                     rows = field_dump.get()
                     buf = io.StringIO(); w = csv.writer(buf)
-                    w.writerow(["name", "type", "value", "states"])
+                    w.writerow(["file", "name", "type", "value", "states"])
                     for r in rows:
-                        w.writerow([r["name"], r["type"], r["value"], r["states"]])
+                        w.writerow([r.get("file", ""), r["name"], r["type"], r["value"], r["states"]])
                     yield buf.getvalue()
 
                 @render.ui
@@ -2873,14 +3095,16 @@ with ui.navset_card_tab(id="main_tabs"):
                     rows = field_dump.get()
                     if not rows:
                         return core_ui.p("Upload a PDF to list its form fields.", class_="text-muted")
-                    body = [core_ui.tags.tr(core_ui.tags.td(r["name"]), core_ui.tags.td(r["type"]),
+                    body = [core_ui.tags.tr(core_ui.tags.td(r.get("file", "")),
+                                            core_ui.tags.td(r["name"]), core_ui.tags.td(r["type"]),
                                             core_ui.tags.td(r["value"]), core_ui.tags.td(r["states"]))
                             for r in rows]
                     return core_ui.tags.details(
                         core_ui.tags.summary(f"Show {len(rows)} fields"),
                         core_ui.tags.table(
                             core_ui.tags.thead(core_ui.tags.tr(
-                                core_ui.tags.th("Field name"), core_ui.tags.th("Type"),
+                                core_ui.tags.th("File"), core_ui.tags.th("Field name"),
+                                core_ui.tags.th("Type"),
                                 core_ui.tags.th("Value"), core_ui.tags.th("States"))),
                             core_ui.tags.tbody(*body),
                             class_="table table-sm table-striped", style="font-size:0.8em;"))
@@ -2892,6 +3116,8 @@ def _render_dynamic_form():
     domains = parsed_domains.get()
     _ = reset_counter.get()
     cfg = LANGS[current_lang.get()]
+    with reactive.isolate():
+        defs = geo_defaults.get()                 # merged PDF answers (incl. conflict picks)
     ui.remove_ui(selector="#dynamic_form_container > *", multiple=True)
     if not domains:
         ui.insert_ui(core_ui.p(cfg["ui_upload_prompt"], class_="text-muted p-3"),
@@ -2905,12 +3131,13 @@ def _render_dynamic_form():
                 f'{q["text"]} <span id="{badge_id}" style="display:inline-block;margin-left:8px;'
                 f'padding:2px 8px;border-radius:10px;background:#9e9e9e;color:white;font-size:0.80em;'
                 f'font-weight:600;vertical-align:middle;">—</span>')
+            val = defs.get(q["number"])
             if q["type"] == "radio":
-                default = q["default"] if q["default"] in ("yes", "partial", "no") else BLANK
+                default = val if val in ("yes", "partial", "no") else BLANK
                 items.append(core_ui.input_radio_buttons(
                     q["id"], label_html, choices=q["options"], selected=default, inline=True))
             else:
-                default = q["default"] if isinstance(q["default"], list) else []
+                default = [str(v) for v in val] if isinstance(val, list) else []
                 items.append(core_ui.input_checkbox_group(
                     q["id"], label_html, choices=q["options"], selected=default, width="100%"))
         col = SERIES_COLORS.get(d.get("num"), "#455a64")     # same domain colours as Trends charts
