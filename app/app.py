@@ -2659,21 +2659,21 @@ with ui.navset_card_tab(id="main_tabs"):
                         else:
                             date_cell, status, score, src = "—", "❌", "—", r["error"]
                         rows.append(core_ui.tags.tr(
-                            core_ui.tags.td(r["name"], style="word-break:break-all;"),
-                            core_ui.tags.td(status, style="text-align:center;"),
-                            core_ui.tags.td(score, style="text-align:center;"),
-                            core_ui.tags.td(date_cell),
-                            core_ui.tags.td(core_ui.tags.small(src)),
                             core_ui.tags.td(core_ui.tags.button(
                                 "✕", type="button", class_="btn btn-outline-danger btn-sm py-0",
                                 title=f"Remove {r['name']}", aria_label=f"Remove {r['name']}",
                                 onclick=f"Shiny.setInputValue('ts_remove', {r['uid']}, "
-                                        f"{{priority: 'event'}})"))))
+                                        f"{{priority: 'event'}})")),
+                            core_ui.tags.td(r["name"], style="word-break:break-all;"),
+                            core_ui.tags.td(status, style="text-align:center;"),
+                            core_ui.tags.td(score, style="text-align:center;"),
+                            core_ui.tags.td(date_cell),
+                            core_ui.tags.td(core_ui.tags.small(src))))
                     return core_ui.tags.table(
                         core_ui.tags.thead(core_ui.tags.tr(
-                            core_ui.tags.th("File"), core_ui.tags.th("OK"),
+                            core_ui.tags.th(""), core_ui.tags.th("File"), core_ui.tags.th("OK"),
                             core_ui.tags.th("Overall"), core_ui.tags.th("Assessment date"),
-                            core_ui.tags.th("Date source / note"), core_ui.tags.th(""))),
+                            core_ui.tags.th("Date source / note"))),
                         core_ui.tags.tbody(*rows),
                         class_="table table-sm align-middle", style="font-size:0.9em;")
 
