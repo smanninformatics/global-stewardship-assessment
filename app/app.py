@@ -291,6 +291,8 @@ core_ui.tags.script("""
             el.style.opacity = ''; el.style.pointerEvents = '';
         });
         if (expand) clone.querySelectorAll('details').forEach(d => { d.open = true; });
+        // Action-plan tiers are main content, not optional detail: always print them open
+        clone.querySelectorAll('details.ap-tier').forEach(d => { d.open = true; });
         clone.classList.remove('tab-pane', 'fade');
         clone.style.display = 'block';
     }
@@ -384,6 +386,10 @@ core_ui.tags.style("""
 .ap-card:not(.ap-selected) .ap-fields { display: none; }
 .ap-card.ap-selected { background: #f5f9ff; }
 .ap-card .shiny-input-container:has(input[type="checkbox"]) { margin-bottom: 0; }
+details.ap-tier > summary { list-style: none; }
+details.ap-tier > summary::-webkit-details-marker { display: none; }
+details.ap-tier .ap-chev { display: inline-block; width: 1em; margin-right: 6px; transition: transform .15s; }
+details.ap-tier[open] .ap-chev { transform: rotate(90deg); }
 .ap-only-selected .ap-card:not(.ap-selected),
 .ap-only-selected .ap-tier-empty,
 .ap-only-selected .ap-hidden-list,
@@ -397,9 +403,18 @@ core_ui.tags.style("""
 core_ui.tags.script("""
 (function () {
     window._apOnly = false;
+    const openTiers = new Set();          // tiers the user expanded; survives plan re-renders
+    document.addEventListener('toggle', function (e) {
+        const d = e.target;
+        if (!(d instanceof HTMLDetailsElement) || !d.classList.contains('ap-tier')) return;
+        if (d.open) openTiers.add(d.dataset.tier); else openTiers.delete(d.dataset.tier);
+    }, true);
     function refresh() {
         const root = document.getElementById('action_plan_view');
         if (!root) return;
+        root.querySelectorAll('details.ap-tier').forEach(d => {
+            if (openTiers.has(d.dataset.tier)) d.open = true;
+        });
         root.classList.toggle('ap-only-selected', !!window._apOnly);
         root.querySelectorAll('.ap-card').forEach(card => {
             const cb = card.querySelector('input[type="checkbox"][id^="ap_sel_"]');
@@ -1269,15 +1284,16 @@ def _progress(pct, dark=False, height=14):
         style="display:flex;align-items:center;gap:8px;")
 
 def _tier_banner(t):
-    return core_ui.div(
+    """Tier header, rendered as the clickable <summary> of a collapsible tier."""
+    return core_ui.tags.summary(
         core_ui.div(
-            core_ui.h4(t["label"], style="margin:0;color:#fff;"),
+            core_ui.h4(core_ui.span("▸", class_="ap-chev"), t["label"], style="margin:0;color:#fff;"),
             core_ui.span(_tier_status(t),
                          style="color:#fff;opacity:0.9;font-size:0.9em;"),
             style="display:flex;justify-content:space-between;align-items:baseline;"
                   "flex-wrap:wrap;gap:8px;"),
         style=f"background:{TIER_COLORS.get(t['key'], '#37474f')};padding:12px 16px;"
-              f"border-radius:8px;margin:20px 0 10px 0;break-after:avoid;{_PRINT_EXACT}")
+              f"border-radius:8px;margin:20px 0 10px 0;break-after:avoid;cursor:pointer;{_PRINT_EXACT}")
 
 def _plan_fields(r, entry):
     sid = _sid(r["id"])
@@ -2541,7 +2557,8 @@ with ui.navset_card_tab(id="main_tabs"):
                                 core_ui.tags.ul(*[core_ui.tags.li(f"{r['title']} — {r['reason']}")
                                                   for r in t["hidden"]], style="font-size:0.9em;"),
                                 class_="ap-hidden-list", style="margin:6px 0 10px 0;"))
-                        parts.append(core_ui.div(*tier_parts, class_="ap-tier"))
+                        parts.append(core_ui.tags.details(*tier_parts, class_="ap-tier",
+                                                          data_tier=t["key"]))
                     return core_ui.TagList(*parts)
 
         with ui.card():
