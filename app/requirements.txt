@@ -1,3 +1,5 @@
 #shiny
 pypdf
 typing-extensions
+python-docx
+lxml

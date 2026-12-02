@@ -14,6 +14,11 @@ from pathlib import Path
 from shiny.express import input, render, ui
 from shiny import reactive, ui as core_ui
 from shiny.session import get_current_session
+from docx import Document
+from docx.enum.section import WD_ORIENT
+from docx.oxml import OxmlElement
+from docx.oxml.ns import qn
+from docx.shared import Cm, Pt, RGBColor
 
 try:
     from pypdf import PdfReader
@@ -925,58 +930,161 @@ def _rec_body(r):
         kept.append(ln)
     return "\n".join(kept) + f"\n\n*Already routinely conducted: {', '.join(sorted(done))}.*"
 
-def _text_bar(pct, width=20):
-    filled = int(round(max(0.0, min(100.0, pct)) / 100 * width))
-    return "█" * filled + "░" * (width - filled)
+_INLINE_MD = re.compile(r"(\*\*.+?\*\*|\*[^*\s][^*]*?\*)")
 
-def build_action_plan_md(ev, te, tp, facility="", ctx=None):
+def _rgb(hex_color):
+    return RGBColor.from_string(hex_color.lstrip("#").upper())
+
+def _docx_runs(par, text, size=None, color=None):
+    """Add text to a paragraph, honouring the **bold** / *italic* Markdown used in the template."""
+    for part in _INLINE_MD.split(text):
+        if not part:
+            continue
+        if len(part) > 4 and part.startswith("**") and part.endswith("**"):
+            run = par.add_run(part[2:-2]); run.bold = True
+        elif len(part) > 2 and part.startswith("*") and part.endswith("*"):
+            run = par.add_run(part[1:-1]); run.italic = True
+        else:
+            run = par.add_run(part)
+        if size:
+            run.font.size = Pt(size)
+        if color:
+            run.font.color.rgb = _rgb(color)
+    return par
+
+def _docx_md_block(doc, text):
+    """Render a recommendation body: paragraphs, '-' bullets, numbered lines, **bold**, *italic*."""
+    para = []
+    def flush():
+        if para:
+            _docx_runs(doc.add_paragraph(), " ".join(para))
+            para.clear()
+    for ln in text.splitlines():
+        ln = ln.strip()
+        bullet = re.match(r"^[-*]\s+(.*)", ln)
+        number = re.match(r"^\d+[.)]\s+(.*)", ln)
+        if not ln:
+            flush()
+        elif bullet:
+            flush(); _docx_runs(doc.add_paragraph(style="List Bullet"), bullet.group(1))
+        elif number:
+            flush(); _docx_runs(doc.add_paragraph(style="List Number"), number.group(1))
+        else:
+            para.append(ln)
+    flush()
+
+def _docx_label(doc, label, value, style=None):
+    par = doc.add_paragraph(style=style)
+    par.add_run(label).bold = True
+    lines = str(value).split("\n")
+    for i, line in enumerate(lines):
+        run = par.add_run(line)
+        if i < len(lines) - 1:
+            run.add_break()
+    return par
+
+def _docx_table(doc, header, rows, widths_cm=None, font_size=9):
+    tbl = doc.add_table(rows=1, cols=len(header))
+    tbl.style = "Table Grid"                          # plain borders render in Word, LibreOffice, Google Docs
+    hdr = tbl.rows[0]
+    tr_pr = hdr._tr.get_or_add_trPr()                 # repeat header row on each page
+    rep_hdr = OxmlElement("w:tblHeader"); rep_hdr.set(qn("w:val"), "true"); tr_pr.append(rep_hdr)
+    for cell, h in zip(hdr.cells, header):
+        shade = OxmlElement("w:shd")
+        shade.set(qn("w:val"), "clear"); shade.set(qn("w:color"), "auto"); shade.set(qn("w:fill"), "1F3864")
+        cell._tc.get_or_add_tcPr().append(shade)
+        run = cell.paragraphs[0].add_run(str(h)); run.bold = True; run.font.size = Pt(font_size)
+        run.font.color.rgb = _rgb("#FFFFFF")
+    for row in rows:
+        for cell, v in zip(tbl.add_row().cells, row):
+            run = cell.paragraphs[0].add_run(str(v)); run.font.size = Pt(font_size)
+    if widths_cm:
+        for row in tbl.rows:
+            for cell, w in zip(row.cells, widths_cm):
+                cell.width = Cm(w)
+    return tbl
+
+def _docx_new(title, subtitle, landscape=False):
+    doc = Document()
+    sec = doc.sections[0]
+    if landscape:
+        sec.orientation = WD_ORIENT.LANDSCAPE
+        sec.page_width, sec.page_height = sec.page_height, sec.page_width
+    for side in ("left_margin", "right_margin", "top_margin", "bottom_margin"):
+        setattr(sec, side, Cm(2))
+    normal = doc.styles["Normal"]
+    normal.font.name = "Calibri"
+    normal.font.size = Pt(10.5)
+    doc.add_heading(title, level=0)
+    sub = doc.add_paragraph()
+    run = sub.add_run(subtitle); run.italic = True; run.font.color.rgb = _rgb("#555555")
+    return doc
+
+def _docx_bytes(doc):
+    buf = io.BytesIO()
+    doc.save(buf)
+    return buf.getvalue()
+
+def _tier_status(t):
+    """Short tier status text shared by the on-screen banner and the Word export."""
+    n_not = t["n_total"] - t["n_met"] - t["n_partial"]
+    counts = [f"{n_not} not in place" if n_not else "",
+              f"{t['n_partial']} partially in place" if t["n_partial"] else ""]
+    return " · ".join(c for c in counts if c) or "All recommendations complete"
+
+def build_action_plan_docx(ev, te, tp, facility="", ctx=None):
     ctx = ctx or {}
     yn = lambda k: "Yes" if str(ctx.get(k, "yes")).lower() != "no" else "No"
     overall = te / tp * 100 if tp else 0
-    out = [f"# G-ASET Antibiotic Stewardship Action Plan" + (f" — {facility}" if facility else ""),
-           "",
-           f"*Generated {date.today().isoformat()}. **Draft decision‑support output for SME review** — "
-           f"not a substitute for clinical judgment or local guideline alignment.*",
-           "", "## Summary", "",
-           f"- **Overall G-ASET score:** {te:g} / {tp:g} ({overall:.0f}%)",
-           f"- **Context:** clinical microbiology laboratory access: **{yn('micro')}** · "
-           f"electronic data sources: **{yn('ehr')}**",
-           f"- *Tier progress = completed recommendations ÷ recommendations in the tier; "
-           f"partially in place does not count toward progress.*", "",
-           "| Tier | Progress | Completed Recommendations | "
-           + " | ".join(f"D{d}" for d in DOMAIN_ITEMS) + " |",
-           "|---|---|---|" + "---|" * len(DOMAIN_ITEMS)]
+    doc = _docx_new(
+        "G-ASET Antibiotic Stewardship Action Plan" + (f" — {facility}" if facility else ""),
+        f"Generated {date.today().isoformat()}. Draft decision-support output for SME review — "
+        f"not a substitute for clinical judgment or local guideline alignment.")
+
+    doc.add_heading("Summary", level=1)
+    _docx_label(doc, "Overall G-ASET score: ", f"{te:g} / {tp:g} ({overall:.0f}%)", "List Bullet")
+    _docx_label(doc, "Context: ", f"clinical microbiology laboratory access: {yn('micro')} · "
+                                  f"electronic data sources: {yn('ehr')}", "List Bullet")
+    note = doc.add_paragraph(style="List Bullet")
+    note.add_run("Tier progress = completed recommendations ÷ recommendations in the tier; "
+                 "partially in place does not count toward progress.").italic = True
+    rows = []
     for t in ev["tiers"]:
         doms = []
         for d in DOMAIN_ITEMS:
             done, total = t["by_domain"].get(d, (0, 0))
             doms.append(f"{done / total * 100:.0f}%" if total else "—")
-        out.append(f"| {t['label']} | `{_text_bar(t['pct'], 10)}` {t['pct']:.0f}% | "
-                   f"{t['n_met']}/{t['n_total']} | " + " | ".join(doms) + " |")
-    out.append("")
+        rows.append([t["label"], f"{t['pct']:.0f}%", f"{t['n_met']}/{t['n_total']}"] + doms)
+    _docx_table(doc, ["Tier", "Progress", "Completed"] + [f"D{d}" for d in DOMAIN_ITEMS], rows)
 
     for t in ev["tiers"]:
-        partial = f" · {t['n_partial']} partially in place" if t["n_partial"] else ""
-        out += [f"## {t['label']} — {t['pct']:.0f}% complete", "",
-                f"`{_text_bar(t['pct'])}` {t['n_met']} of {t['n_total']} recommendations complete{partial}", ""]
+        h = doc.add_heading(f"{t['label']} — {t['pct']:.0f}% complete", level=1)
+        for run in h.runs:
+            run.font.color.rgb = _rgb(TIER_COLORS.get(t["key"], "#37474f"))
+        doc.add_paragraph().add_run(_tier_status(t)).bold = True
         if not t["gaps"]:
-            out += ["_All recommendations in this tier are complete._", ""]
+            doc.add_paragraph().add_run("All recommendations in this tier are complete.").italic = True
         for r in t["gaps"]:
             is_partial = r["outcome"] == "partial"
-            flag = "🟠 PARTIALLY IN PLACE" if is_partial else "🔴 NOT IN PLACE"
-            title = f"Strengthen: {r['title']}" if is_partial else r["title"]
-            out += [f"### `[{_domain_name(r['domain'])} · {flag}]` {title}", "",
-                    "> **Current status:** " + " · ".join(
-                        f"{COMP_STATUS[c['status']]} {c['label']} "
-                        f"({_pts(c['earned'])}/{_pts(c['possible'])} pts)" for c in r["comps"]),
-                    "", _rec_body(r), ""]
+            doc.add_heading(f"Strengthen: {r['title']}" if is_partial else r["title"], level=2)
+            flag = doc.add_paragraph()
+            run = flag.add_run(f"{_domain_name(r['domain'])} · "
+                               + ("🟠 PARTIALLY IN PLACE" if is_partial else "🔴 NOT IN PLACE"))
+            run.bold = True
+            run.font.color.rgb = _rgb("#ef6c00" if is_partial else "#c62828")
+            _docx_label(doc, "Current status: ", " · ".join(
+                f"{COMP_STATUS[c['status']]} {c['label']} "
+                f"({_pts(c['earned'])}/{_pts(c['possible'])} pts)" for c in r["comps"]))
+            _docx_md_block(doc, _rec_body(r))
         if t["met"]:
-            out += [f"#### ✅ Already in place ({len(t['met'])})", ""]
-            out += [f"- {r['title']} ({_domain_name(r['domain'])})" for r in t["met"]] + [""]
+            doc.add_heading(f"✅ Already in place ({len(t['met'])})", level=3)
+            for r in t["met"]:
+                doc.add_paragraph(f"{r['title']} ({_domain_name(r['domain'])})", style="List Bullet")
         if t["hidden"]:
-            out += [f"#### 🚫 Not applicable in this context ({len(t['hidden'])})", ""]
-            out += [f"- {r['title']} — {r['reason']}" for r in t["hidden"]] + [""]
-    return "\n".join(out)
+            doc.add_heading(f"🚫 Not applicable in this context ({len(t['hidden'])})", level=3)
+            for r in t["hidden"]:
+                doc.add_paragraph(f"{r['title']} — {r['reason']}", style="List Bullet")
+    return _docx_bytes(doc)
 
 def _custom_plan_rows(ev, store):
     recs = {r["id"]: r for r in ev["recs"]}
@@ -994,35 +1102,41 @@ def _custom_plan_rows(ev, store):
     rows.sort(key=lambda x: (tier_order.get(x["r"]["tier"], 99), x["r"]["domain"], x["r"]["id"]))
     return rows
 
-def build_custom_plan_md(ev, store, facility=""):
+def build_custom_plan_docx(ev, store, facility=""):
     rows = _custom_plan_rows(ev, store)
-    out = ["# Customized Antibiotic Stewardship Action Plan" + (f" — {facility}" if facility else ""),
-           "", f"*Generated {date.today().isoformat()} from G-ASET results. "
-               f"Draft for facility review and approval.*", ""]
+    doc = _docx_new(
+        "Customized Antibiotic Stewardship Action Plan" + (f" — {facility}" if facility else ""),
+        f"Generated {date.today().isoformat()} from G-ASET results. Draft for facility review and approval.")
     if not rows:
-        return "\n".join(out + ["_No recommendations selected._"])
-    out += ["## Plan overview", "",
-            "| # | Recommendation | Tier | Domain | Current status | Accountable owner | Target date |",
-            "|---|---|---|---|---|---|---|"]
+        doc.add_paragraph().add_run("No recommendations selected.").italic = True
+        return _docx_bytes(doc)
+
+    doc.add_heading("Plan overview", level=1)
+    table_rows = []
     for i, x in enumerate(rows, 1):
         r = x["r"]
         due = x["date"] or "—"
         if _is_overdue(x["date"], r["outcome"]):
             due += " ⚠️ past due"
-        out.append(f"| {i} | {_md_cell(r['title'])} | {x['tier']} | D{r['domain']} | {x['status']} | "
-                   f"{_md_cell(x['owner']) or '—'} | {due} |")
-    out += ["", "## Recommendation details", ""]
+        table_rows.append([i, r["title"], x["tier"], f"D{r['domain']}", x["status"],
+                           x["owner"] or "—", due])
+    _docx_table(doc, ["#", "Recommendation", "Tier", "Domain", "Current status",
+                      "Accountable owner", "Target date"], table_rows,
+                widths_cm=[0.8, 5.2, 2.4, 1.4, 2.4, 2.6, 2.2])
+
+    doc.add_heading("Recommendation details", level=1)
     for i, x in enumerate(rows, 1):
         r = x["r"]
-        notes = x["notes"].replace("\n", "  \n  ") if x["notes"] else "—"
-        out += [f"### {i}. {r['title']}", "",
-                f"- **Tier / domain:** {x['tier']} · {DOMAIN_TITLES.get(r['domain'], 'Cross-cutting')}",
-                f"- **Current status:** {x['status']}",
-                f"- **Accountable owner:** {x['owner'] or '—'}",
-                f"- **Target date of completion:** {x['date'] or '—'}",
-                f"- **Implementation notes:** {notes}",
-                "", "**Recommended action:**", "", _rec_body(r), ""]
-    return "\n".join(out)
+        doc.add_heading(f"{i}. {r['title']}", level=2)
+        _docx_label(doc, "Tier / domain: ",
+                    f"{x['tier']} · {DOMAIN_TITLES.get(r['domain'], 'Cross-cutting')}", "List Bullet")
+        _docx_label(doc, "Current status: ", x["status"], "List Bullet")
+        _docx_label(doc, "Accountable owner: ", x["owner"] or "—", "List Bullet")
+        _docx_label(doc, "Target date of completion: ", x["date"] or "—", "List Bullet")
+        _docx_label(doc, "Implementation notes: ", x["notes"] or "—", "List Bullet")
+        doc.add_paragraph().add_run("Recommended action:").bold = True
+        _docx_md_block(doc, _rec_body(r))
+    return _docx_bytes(doc)
 
 # ---------- Custom action plan state ----------
 plan_store = reactive.value({})        # {rec_id: {"selected", "owner", "date", "notes"}}
@@ -1035,9 +1149,6 @@ _PLAN_FIELDS = (("selected", "ap_sel_"), ("owner", "ap_own_"),
 def _sid(rec_id):
     """Rec id -> safe input-id suffix (e.g. 'CE-06C' -> 'CE_06C')."""
     return re.sub(r"\W", "_", rec_id)
-
-def _md_cell(s):
-    return (s or "").replace("|", "\\|").replace("\n", " ")
 
 def _is_overdue(d, outcome):
     try:
@@ -1158,14 +1269,10 @@ def _progress(pct, dark=False, height=14):
         style="display:flex;align-items:center;gap:8px;")
 
 def _tier_banner(t):
-    n_not = t["n_total"] - t["n_met"] - t["n_partial"]
-    counts = [f"{n_not} not in place" if n_not else "",
-              f"{t['n_partial']} partially in place" if t["n_partial"] else ""]
-    status = " · ".join(c for c in counts if c) or "All recommendations complete"
     return core_ui.div(
         core_ui.div(
             core_ui.h4(t["label"], style="margin:0;color:#fff;"),
-            core_ui.span(status,
+            core_ui.span(_tier_status(t),
                          style="color:#fff;opacity:0.9;font-size:0.9em;"),
             style="display:flex;justify-content:space-between;align-items:baseline;"
                   "flex-wrap:wrap;gap:8px;"),
@@ -2136,11 +2243,11 @@ def action_plan_eval():
     return evaluate_tiers(per, live_special(), action_plan_ctx(), ACTION_PLAN_TEMPLATE)
 
 @reactive.calc
-def action_plan_md():
+def action_plan_docx():
     _per, _domains, te, tp = all_scores()
-    return build_action_plan_md(action_plan_eval(), te, tp,
-                                facility=(input.ctx_facility() or "").strip(),
-                                ctx=action_plan_ctx())
+    return build_action_plan_docx(action_plan_eval(), te, tp,
+                                  facility=(input.ctx_facility() or "").strip(),
+                                  ctx=action_plan_ctx())
 @reactive.calc
 def ts_dataset():
     """Dated, scored, chronologically sorted assessments for trend analysis."""
@@ -2343,10 +2450,10 @@ with ui.navset_card_tab(id="main_tabs"):
                 core_ui.tags.small("Recommendations that depend on a resource answered “No” are "
                                    "hidden and excluded from tier progress.", class_="text-muted")
 
-                @render.download(label="⬇️ Download full action plan (.md)",
-                                 filename="gaset_action_plan.md")
+                @render.download(label="⬇️ Download full action plan (.docx)",
+                                 filename=lambda: f"gaset_action_plan_{date.today().isoformat()}.docx")
                 def download_action_plan():
-                    yield action_plan_md()
+                    yield action_plan_docx()
 
                 core_ui.tags.hr()
                 core_ui.h6("📝 Custom action plan")
@@ -2371,11 +2478,11 @@ with ui.navset_card_tab(id="main_tabs"):
 
                 ui.input_switch("ap_only_selected", "Show only my selected recommendations", False)
 
-                @render.download(label="⬇️ My custom action plan (.md)",
-                                 filename=lambda: f"gaset_custom_plan_{date.today().isoformat()}.md")
-                def download_custom_plan_md():
-                    yield build_custom_plan_md(action_plan_eval(), plan_store.get(),
-                                               facility=(input.ctx_facility() or "").strip())
+                @render.download(label="⬇️ My custom action plan (.docx)",
+                                 filename=lambda: f"gaset_custom_plan_{date.today().isoformat()}.docx")
+                def download_custom_plan_docx():
+                    yield build_custom_plan_docx(action_plan_eval(), plan_store.get(),
+                                                 facility=(input.ctx_facility() or "").strip())
 
                 @render.download(label="⬇️ My custom action plan (.csv)",
                                  filename=lambda: f"gaset_custom_plan_{date.today().isoformat()}.csv")
