@@ -384,6 +384,16 @@ core_ui.tags.script("""
 # ---------- Custom Action Plan helper -----------
 
 core_ui.tags.style("""
+.ap-controls {
+    background: #f3f6fb; border: 1px solid #c9d6ea; border-left: 6px solid #2f5597;
+    border-radius: 8px; margin: 12px 0 8px 0;
+    -webkit-print-color-adjust: exact; print-color-adjust: exact;
+}
+.ap-controls > .card-header {
+    background: #dfe8f5; color: #1f3864; font-weight: 700; border-bottom: 1px solid #c9d6ea;
+}
+.ap-controls .card-body { padding-bottom: 4px; }
+.ap-controls .control-label, .ap-controls label.form-label { font-weight: 600; color: #1f3864; }
 .ap-card:not(.ap-selected) .ap-fields { display: none; }
 .ap-card.ap-selected { background: #f5f9ff; }
 .ap-card .shiny-input-container:has(input[type="checkbox"]) { margin-bottom: 0; }
