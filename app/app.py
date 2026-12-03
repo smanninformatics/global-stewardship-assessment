@@ -1805,6 +1805,16 @@ def _median(xs):
     m = len(xs) // 2
     return xs[m] if len(xs) % 2 else (xs[m - 1] + xs[m]) / 2
 
+def evaluate_with_coverage(per, special, ctx, template_text, full=True):
+    """evaluate_tiers, but recommendations that need PDF-only details (35A activities, 6C)
+    are marked 'unknown' when the scores came from a CSV."""
+    ev = evaluate_tiers(per, special, ctx, template_text)
+    if not full:
+        for r in ev["recs"]:
+            if any(c["kind"] in ("acts", "flag6c") for c in r["comps"]):
+                r["outcome"] = "unknown"
+    return ev
+
 def compile_facilities(records, names, ctxs, template_text):
     """Group uploads by facility name, combine partial PDFs, and score each facility.
     records: uploaded files; names: {uid: facility name}; ctxs: {facility key: context}."""
@@ -1833,18 +1843,17 @@ def compile_facilities(records, names, ctxs, template_text):
             if len(g["files"]) > 1:
                 notes.append("several score CSVs — newest used")
         ctx = ctxs.get(key) or {"micro": "yes", "ehr": "yes"}
-        ev = evaluate_tiers(per, special, ctx, template_text)
-        outcomes = {}
-        for r in ev["recs"]:
-            needs_pdf = any(c["kind"] in ("acts", "flag6c") for c in r["comps"])
-            outcomes[r["id"]] = "unknown" if (needs_pdf and not full) else r["outcome"]
+        ev = evaluate_with_coverage(per, special, ctx, template_text, full)
+        outcomes = {r["id"]: r["outcome"] for r in ev["recs"]}
         rec_tier = {r["id"]: r["tier"] for r in ev["recs"]}
         t1 = [o for rid, o in outcomes.items()
               if tier_keys and rec_tier[rid] == tier_keys[0] and o in ("met", "partial", "gap")]
         doms, te, tp = aggregate_scores(per)
         facs.append({
             "key": key, "name": g["name"], "files": [f["name"] for f in g["files"]],
-            "full": full, "notes": notes, "per": per,
+            "full": full, "notes": notes, "per": per, "ctx": ctx, "recs": ev["recs"],
+            "answers": m["defaults"] if pdfs else None,
+            "date": max((f["date"] for f in g["files"] if f.get("date")), default=None),
             "overall": te / tp * 100 if tp else 0.0,
             "dpct": {dn: (de / dp * 100 if dp else 0.0) for dn, _n, de, dp in doms},
             "tier1": (sum(o == "met" for o in t1) / len(t1) * 100) if t1 else None,
@@ -1853,6 +1862,52 @@ def compile_facilities(records, names, ctxs, template_text):
     rec_meta = {r["id"]: r for r in (ev["recs"] if facs else [])}
     return {"facilities": facs, "rec_meta": rec_meta,
             "tiers": parse_action_template(template_text)[0]["tiers"]}
+
+ANALYSIS_COLUMNS = ["source", "assessment_id", "facility", "assessment_date", "n_files",
+                    "micro_lab_access", "electronic_data_access", "record_type",
+                    "domain", "domain_name", "item", "item_text", "answer",
+                    "rec_id", "recommendation", "tier", "outcome", "earned", "possible", "pct"]
+_OUTCOME_TEXT = {"met": "In place", "partial": "Partially in place", "gap": "Not in place",
+                 "hidden": "Not applicable", "unknown": "Not assessable from CSV"}
+
+def _answer_cell(num, answers):
+    if answers is None:
+        return ""                                     # scores-only source (CSV)
+    val = answers.get(num)
+    return "Not answered" if _norm_answer(num, val) is None else _answer_text(num, val)
+
+def analysis_rows(a, tier_labels, stems):
+    """Tidy rows for one assessment: overall, domains, items and recommendations.
+    a: {source, assessment_id, facility, date, n_files, ctx, per, answers, recs}"""
+    yn = lambda k: "" if a.get("ctx") is None else ("No" if a["ctx"].get(k) == "no" else "Yes")
+    base = {"source": a["source"], "assessment_id": a["assessment_id"], "facility": a["facility"],
+            "assessment_date": a["date"].isoformat() if a.get("date") else "",
+            "n_files": a.get("n_files", ""), "micro_lab_access": yn("micro"),
+            "electronic_data_access": yn("ehr")}
+    pct = lambda e, p: f"{e / p * 100:.1f}" if p else ""
+    domains, te, tp = aggregate_scores(a["per"])
+    rows = [dict(base, record_type="overall", earned=f"{te:g}", possible=f"{tp:g}", pct=pct(te, tp))]
+    for dn, name, de, dp in domains:
+        rows.append(dict(base, record_type="domain", domain=dn, domain_name=name,
+                         earned=f"{de:g}", possible=f"{dp:g}", pct=pct(de, dp)))
+    item_dom = {n: d for d, items in DOMAIN_ITEMS.items() for n in items}
+    for n in sorted(a["per"]):
+        e, p = a["per"][n]
+        rows.append(dict(base, record_type="item", domain=item_dom.get(n, ""),
+                         domain_name=DOMAIN_TITLES.get(item_dom.get(n), ""), item=n,
+                         item_text=TABLE_ITEM_TEXT.get(n) if n in (6, 35) else stems.get(n, ""),
+                         answer=_answer_cell(n, a.get("answers")),
+                         earned="" if e is None else f"{e:g}", possible=f"{p:g}",
+                         pct="" if e is None else pct(e, p)))
+    for r in a.get("recs") or []:
+        e = sum(c["earned"] for c in r["comps"]); p = sum(c["possible"] for c in r["comps"])
+        rows.append(dict(base, record_type="recommendation", domain=r["domain"] or "",
+                         domain_name=DOMAIN_TITLES.get(r["domain"], "Cross-cutting"),
+                         rec_id=r["id"], recommendation=r["title"],
+                         tier=tier_labels.get(r["tier"], r["tier"]),
+                         outcome=_OUTCOME_TEXT.get(r["outcome"], r["outcome"]),
+                         earned=f"{e:g}", possible=f"{p:g}", pct=pct(e, p)))
+    return rows
 
 def network_gaps(comp):
     """Per recommendation: how many facilities have it not in place / partial / in place."""
@@ -2268,6 +2323,7 @@ def _load_trend_file(fi):
                 return rec
             _opts, defaults, special = read_by_schema(reader)
             per = score_values(defaults, special)
+            rec.update(answers=defaults, special=special)
 
         d, src = date_from_filename(fi["name"]), "filename"
         if d is None and reader is not None:
@@ -2596,6 +2652,38 @@ def ts_dataset():
     pts.sort(key=lambda p: (p["date"], p["label"]))
     return pts
 
+_TIER_LABELS = dict(parse_action_template(ACTION_PLAN_TEMPLATE)[0]["tiers"])
+
+def analysis_assessments():
+    """Every loaded assessment, in the shape analysis_rows() expects."""
+    out = []
+    ctx = action_plan_ctx()
+    if parsed_domains.get():
+        per, _d, _e, _t = all_scores()
+        meta = pdf_meta.get() or {}
+        files = meta.get("files") or []
+        out.append({"source": "current", "assessment_id": "current",
+                    "facility": (input.ctx_facility() or "").strip() or meta.get("name", ""),
+                    "date": next((date_from_filename(f) for f in files if date_from_filename(f)), None),
+                    "n_files": len(files), "ctx": ctx, "per": per, "answers": form_values(),
+                    "recs": action_plan_eval()["recs"]})
+    ts_dates = {p["label"]: p["date"] for p in ts_dataset()}
+    for r in ts_records.get():
+        if not r["ok"]:
+            continue
+        full = "answers" in r
+        ev = evaluate_with_coverage(r["per"], r.get("special") or {}, ctx, ACTION_PLAN_TEMPLATE, full)
+        out.append({"source": "trends", "assessment_id": f"trends-{r['uid']}",
+                    "facility": (input.ctx_facility() or "").strip(),
+                    "date": ts_dates.get(r["name"], r["date"]), "n_files": 1, "ctx": ctx,
+                    "per": r["per"], "answers": r.get("answers"), "recs": ev["recs"]})
+    labels = mf_labels()
+    for i, f in enumerate(mf_compiled()["facilities"], 1):
+        out.append({"source": "facilities", "assessment_id": f"facility-{i}",
+                    "facility": labels[f["key"]], "date": f["date"], "n_files": len(f["files"]),
+                    "ctx": f["ctx"], "per": f["per"], "answers": f["answers"], "recs": f["recs"]})
+    return out
+
 @reactive.calc
 def mf_names():
     """Facility name typed for each file (falls back to the name guessed from the filename)."""
@@ -2704,6 +2792,30 @@ with ui.sidebar():
     ui.input_action_button("toggle_lock", "🔒 Unlock form", class_="btn-warning", width="100%")
     ui.input_action_button("reset_form", "↺ Reset to PDF values", class_="btn-secondary", width="100%")
     ui.input_action_button("export_pdf", "📄 Export to PDF", class_="btn-success", width="100%")
+
+    @render.download(label="⬇️ Analysis dataset (CSV)",
+                     filename=lambda: f"gaset_analysis_dataset_{date.today().isoformat()}.csv")
+    def download_analysis_dataset():
+        buf = io.StringIO()
+        w = csv.DictWriter(buf, fieldnames=ANALYSIS_COLUMNS, extrasaction="ignore")
+        w.writeheader()
+        for a in analysis_assessments():
+            w.writerows(analysis_rows(a, _TIER_LABELS, item_stems.get()))
+        yield "\ufeff" + buf.getvalue()           # BOM so Excel shows accents correctly
+
+    core_ui.tags.details(
+        core_ui.tags.summary("What's in the analysis dataset?", style="cursor:pointer;"),
+        core_ui.markdown(
+            "One tidy CSV of everything loaded: the sidebar assessment (`source = current`), "
+            "Trends uploads (`trends`) and Facilities uploads (`facilities`).\n\n"
+            "Each row is one measurement; filter on `record_type`:\n"
+            "- `overall`, `domain`: earned / possible / pct\n"
+            "- `item`: score plus the `answer` given\n"
+            "- `recommendation`: action-plan `outcome` and tier\n\n"
+            "Use it in Excel (PivotTable), Power BI, Google Sheets or Datawrapper. "
+            "Facility names follow the Facilities tab's anonymize switch. "
+            "Trends uploads use the Action Plan tab's context answers."),
+        class_="small text-muted mt-1")
 
     @render.ui
     def lock_status():
