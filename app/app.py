@@ -924,7 +924,7 @@ def _eval_component(c, per_item, special):
         v = special.get("6C")
         if v is None:
             return dict(c, earned=0.0, possible=SIX_C_POINTS, status="unknown",
-                        label="6C · team leader designated (not readable from PDF)")
+                        label="6C · team leader designated (not answered)")
         return dict(c, earned=SIX_C_POINTS if v else 0.0, possible=SIX_C_POINTS,
                     status="met" if v else "not_met", label="6C · team leader designated")
     if c["kind"] == "acts":
@@ -2395,6 +2395,10 @@ def _rebuild_assessment(lang_choice):
                     qs.append({"id": "q_6", "number": 6, "type": "checkbox",
                                "text": TABLE_ITEM_TEXT[6], "hint": TABLE_ITEM_HINT[6],
                                "options": SIX_A_CHOICES})
+                    qs.append({"id": "q_6c", "number": "6C", "type": "radio6c",
+                               "text": '6C. Is anyone on the antibiotic stewardship team designated as an antibiotic stewardship team leader?',
+                               "options": {"yes": radio_choices["yes"], "no": cfg["no"],
+                                           BLANK: radio_choices[BLANK]}})
                 elif num == 35:
                     qs.append({"id": "q_35", "number": 35, "type": "checkbox",
                                "text": TABLE_ITEM_TEXT[35], "hint": TABLE_ITEM_HINT[35],
@@ -2730,6 +2734,12 @@ def form_values():
 def live_special():
     """PDF special data with 6A / 35A overridden by the current form selections."""
     sp = dict(pdf_special.get() or {})
+    try:
+        v6c = input["q_6c"]()
+    except Exception:
+        v6c = None
+    if v6c is not None:                       # form answer overrides the PDF's 6C
+        sp["6C"] = {"yes": True, "no": False}.get(v6c)
     vals = form_values()
     if 6 in vals:
         sp[6] = list(vals[6])
@@ -3166,25 +3176,8 @@ with ui.navset_card_tab(id="main_tabs"):
     with ui.nav_panel("🧭 Action Plan", value="action_plan"):
         with ui.layout_columns(col_widths=[3, 9]):
             with ui.card():
-                ui.card_header("⚙️ Facility context")
+                ui.card_header("⚙️ Facility & downloads")
                 ui.input_text("ctx_facility", "Facility name (optional)", "")
-                ui.input_radio_buttons(
-                    "ctx_micro",
-                    "Does the facility have access to a clinical microbiology laboratory "
-                    "(on-site or off-site)?",
-                    {"yes": "Yes", "no": "No"}, selected="yes", inline=True)
-                ui.input_radio_buttons(
-                    "ctx_ehr",
-                    "Does the facility have access to electronic data sources "
-                    "(e.g., electronic health record, electronic pharmacy or laboratory data)?",
-                    {"yes": "Yes", "no": "No"}, selected="yes", inline=True)
-                ui.input_checkbox_group(
-                    "ap_status_filter", "Show recommendations that are",
-                    {"gap": "🔴 Not in place", "partial": "🟠 Partially in place"},
-                    selected=["gap", "partial"])
-                ui.input_switch("ap_show_completed", "Expand completed recommendations", False)
-                core_ui.tags.small("Recommendations that depend on a resource answered “No” are "
-                                   "hidden and excluded from tier progress.", class_="text-muted")
 
                 @render.download(label="⬇️ Download full action plan (.docx)",
                                  filename=lambda: f"gaset_action_plan_{date.today().isoformat()}.docx")
@@ -3242,10 +3235,40 @@ with ui.navset_card_tab(id="main_tabs"):
                 ui.card_header("🧭 Action Plan")
 
                 @render.ui
+                def action_plan_summary():
+                    if not parsed_domains.get():
+                        return core_ui.p("Upload a recognized G-ASET PDF (or start a blank "
+                                         "assessment) to generate a plan.", class_="text-muted")
+                    _per, _d, te, tp = all_scores()
+                    return _plan_summary(action_plan_eval(), te, tp, action_plan_ctx())
+
+                with ui.card(class_="ap-controls"):
+                    ui.card_header("⚙️ Facility context & filters")
+                    with ui.layout_columns(col_widths=[6, 6]):
+                        ui.input_radio_buttons(
+                            "ctx_micro",
+                            "Does the facility have access to a clinical microbiology laboratory "
+                            "(on-site or off-site)?",
+                            {"yes": "Yes", "no": "No"}, selected="yes", inline=True)
+                        ui.input_radio_buttons(
+                            "ctx_ehr",
+                            "Does the facility have access to electronic data sources "
+                            "(e.g., electronic health record, electronic pharmacy or laboratory data)?",
+                            {"yes": "Yes", "no": "No"}, selected="yes", inline=True)
+                    core_ui.tags.small("Recommendations that depend on a resource answered “No” are "
+                                       "hidden and excluded from tier progress.",
+                                       class_="text-muted d-block mb-2")
+                    with ui.layout_columns(col_widths=[6, 6]):
+                        ui.input_checkbox_group(
+                            "ap_status_filter", "Show recommendations that are",
+                            {"gap": "🔴 Not in place", "partial": "🟠 Partially in place"},
+                            selected=["gap", "partial"], inline=True)
+                        ui.input_switch("ap_show_completed", "Expand completed recommendations", False)
+
+                @render.ui
                 def action_plan_view():
                     if not parsed_domains.get():
-                        return core_ui.p("Upload a recognized G-ASET PDF to generate a plan.",
-                                         class_="text-muted")
+                        return None
                     ev = action_plan_eval()
                     _per, _d, te, tp = all_scores()
                     _ = plan_ui_version.get()                  # re-render after import / clear
@@ -3254,7 +3277,7 @@ with ui.navset_card_tab(id="main_tabs"):
                     entry = lambda r: store.get(r["id"], _EMPTY_ENTRY)
                     open_attr = {"open": ""} if input.ap_show_completed() else {}
 
-                    parts = [_plan_summary(ev, te, tp, action_plan_ctx())]
+                    parts = []
                     for t in ev["tiers"]:
                         tier_parts = [_tier_banner(t)]
                         if t["gaps"]:
@@ -3865,6 +3888,7 @@ def _render_dynamic_form():
     cfg = LANGS[current_lang.get()]
     with reactive.isolate():
         defs = geo_defaults.get()                 # merged PDF answers (incl. conflict picks)
+        six_c = (pdf_special.get() or {}).get("6C")
     ui.remove_ui(selector="#dynamic_form_container > *", multiple=True)
     if not domains:
         ui.insert_ui(core_ui.p(cfg["ui_upload_prompt"], class_="text-muted p-3"),
@@ -3878,6 +3902,16 @@ def _render_dynamic_form():
                 f'{q["text"]} <span id="{badge_id}" style="display:inline-block;margin-left:8px;'
                 f'padding:2px 8px;border-radius:10px;background:#9e9e9e;color:white;font-size:0.80em;'
                 f'font-weight:600;vertical-align:middle;">—</span>')
+            if q["type"] == "radio6c":                # team leader (not scored; used by the plan)
+                items.append(core_ui.input_radio_buttons(
+                    q["id"], core_ui.HTML(
+                        f'{q["text"]} <span style="display:inline-block;margin-left:8px;'
+                        f'padding:2px 8px;border-radius:10px;background:#607d8b;color:white;'
+                        f'font-size:0.80em;font-weight:600;vertical-align:middle;">'
+                        f'not scored · used in action plan</span>'),
+                    choices=q["options"], inline=True,
+                    selected={True: "yes", False: "no"}.get(six_c, BLANK)))
+                continue
             val = defs.get(q["number"])
             if q["type"] == "radio":
                 default = val if val in ("yes", "partial", "no") else BLANK
