@@ -7,6 +7,7 @@
 import re
 import io
 import csv
+import zlib
 import html as _html
 from datetime import date, datetime, timedelta
 from pathlib import Path
@@ -398,6 +399,32 @@ details.ap-tier[open] .ap-chev { transform: rotate(90deg); }
     white-space: pre-wrap; border: 1px solid #ccc; border-radius: 4px;
     padding: 4px 6px; min-height: 1.6em; background: #fff;
 }
+""")
+
+core_ui.tags.style("""
+table.mf-sortable th.mf-sort { cursor: pointer; user-select: none; white-space: nowrap; }
+table.mf-sortable th.mf-sort[data-dir="asc"]::after { content: " ▲"; }
+table.mf-sortable th.mf-sort[data-dir="desc"]::after { content: " ▼"; }
+#gaset-print-root .mf-private { display: none !important; }
+""")
+
+core_ui.tags.script("""
+document.addEventListener('click', function (e) {
+    const th = e.target.closest('table.mf-sortable th.mf-sort');
+    if (!th) return;
+    const table = th.closest('table'), tbody = table.tBodies[0], col = +th.dataset.col;
+    const text = th.dataset.type === 'text';
+    const dir = th.dataset.dir === (text ? 'asc' : 'desc') ? (text ? 'desc' : 'asc') : (text ? 'asc' : 'desc');
+    table.querySelectorAll('th.mf-sort').forEach(h => delete h.dataset.dir);
+    th.dataset.dir = dir;
+    const val = tr => tr.cells[col].dataset.v ?? '';
+    const rows = Array.from(tbody.rows).sort((a, b) => {
+        const x = val(a), y = val(b);
+        const c = text ? x.localeCompare(y) : (+x) - (+y);
+        return dir === 'asc' ? c : -c;
+    });
+    rows.forEach(r => tbody.appendChild(r));
+});
 """)
 
 core_ui.tags.script("""
@@ -1742,6 +1769,109 @@ def band_color(pct):
 def band_text_color(pct):
     return "#212121" if 50 < pct <= 80 else "#ffffff"
 
+# =====================================================================
+# ---------- Multi-facility comparison helpers ----------
+# =====================================================================
+_FAC_NOISE = re.compile(r"(?i)\b(g\s?aset|assessment|form|final|draft|v\d+)\b")
+
+def guess_facility_name(filename):
+    """Best-effort facility name from a filename (dates and boilerplate words removed)."""
+    stem = Path(filename).stem
+    for pat, _full in _DATE_PATTERNS:
+        stem = pat.sub(" ", stem)
+    stem = _FAC_NOISE.sub(" ", re.sub(r"[_\-]+", " ", stem))
+    stem = re.sub(r"\s+", " ", stem).strip(" .")
+    return stem or Path(filename).stem
+
+def _fac_key(name):
+    return re.sub(r"\s+", " ", (name or "").strip()).casefold()
+
+def _fac_sid(key):
+    """Stable input-id suffix for a facility key."""
+    return f"{zlib.crc32(key.encode('utf-8')):08x}"
+
+def anon_label(i):
+    """0 -> 'Facility A', 25 -> 'Facility Z', 26 -> 'Facility AA'."""
+    s, i = "", i + 1
+    while i:
+        i, r = divmod(i - 1, 26)
+        s = chr(65 + r) + s
+    return f"Facility {s}"
+
+def _median(xs):
+    xs = sorted(x for x in xs if x is not None)
+    if not xs:
+        return None
+    m = len(xs) // 2
+    return xs[m] if len(xs) % 2 else (xs[m - 1] + xs[m]) / 2
+
+def compile_facilities(records, names, ctxs, template_text):
+    """Group uploads by facility name, combine partial PDFs, and score each facility.
+    records: uploaded files; names: {uid: facility name}; ctxs: {facility key: context}."""
+    groups = {}
+    for r in records:
+        if not r["ok"]:
+            continue
+        nm = (names.get(r["uid"]) or "").strip() or r["facility"]
+        groups.setdefault(_fac_key(nm), {"name": nm, "files": []})["files"].append(r)
+
+    tier_keys = [k for k, _l in parse_action_template(template_text)[0]["tiers"]]
+    facs = []
+    for key, g in groups.items():
+        pdfs = [f for f in g["files"] if f["kind"] == "pdf"]
+        notes = []
+        if pdfs:
+            m = merge_pdf_answers(pdfs, {})
+            per, special, full = score_values(m["defaults"], m["special"]), m["special"], True
+            if m["conflicts"]:
+                notes.append(f"{len(m['conflicts'])} item(s) answered differently across files — "
+                             "newest file used")
+            if len(pdfs) < len(g["files"]):
+                notes.append("score CSV(s) ignored — PDFs take priority")
+        else:
+            per, special, full = dict(g["files"][-1]["per"]), {}, False
+            if len(g["files"]) > 1:
+                notes.append("several score CSVs — newest used")
+        ctx = ctxs.get(key) or {"micro": "yes", "ehr": "yes"}
+        ev = evaluate_tiers(per, special, ctx, template_text)
+        outcomes = {}
+        for r in ev["recs"]:
+            needs_pdf = any(c["kind"] in ("acts", "flag6c") for c in r["comps"])
+            outcomes[r["id"]] = "unknown" if (needs_pdf and not full) else r["outcome"]
+        rec_tier = {r["id"]: r["tier"] for r in ev["recs"]}
+        t1 = [o for rid, o in outcomes.items()
+              if tier_keys and rec_tier[rid] == tier_keys[0] and o in ("met", "partial", "gap")]
+        doms, te, tp = aggregate_scores(per)
+        facs.append({
+            "key": key, "name": g["name"], "files": [f["name"] for f in g["files"]],
+            "full": full, "notes": notes, "per": per,
+            "overall": te / tp * 100 if tp else 0.0,
+            "dpct": {dn: (de / dp * 100 if dp else 0.0) for dn, _n, de, dp in doms},
+            "tier1": (sum(o == "met" for o in t1) / len(t1) * 100) if t1 else None,
+            "outcomes": outcomes,
+        })
+    rec_meta = {r["id"]: r for r in (ev["recs"] if facs else [])}
+    return {"facilities": facs, "rec_meta": rec_meta,
+            "tiers": parse_action_template(template_text)[0]["tiers"]}
+
+def network_gaps(comp):
+    """Per recommendation: how many facilities have it not in place / partial / in place."""
+    tier_order = {k: i for i, (k, _l) in enumerate(comp["tiers"])}
+    rows = []
+    for rid, r in comp["rec_meta"].items():
+        cnt = {"gap": 0, "partial": 0, "met": 0}
+        for f in comp["facilities"]:
+            o = f["outcomes"].get(rid)
+            if o in cnt:
+                cnt[o] += 1
+        n = sum(cnt.values())
+        if not n:
+            continue
+        rows.append({"id": rid, "title": r["title"], "tier": r["tier"], "domain": r["domain"],
+                     "n": n, **cnt, "pct_open": (cnt["gap"] + cnt["partial"]) / n * 100})
+    rows.sort(key=lambda x: (-x["pct_open"], -x["gap"], tier_order.get(x["tier"], 99), x["id"]))
+    return rows
+
 
 
 def svg_trend_chart(pts, show_domains=True, width=900, height=420):
@@ -1967,6 +2097,8 @@ _pdf_uid = {"n": 0}
 
 ts_records = reactive.value([])          # assessments uploaded on the Trends tab
 _ts_uid = {"n": 0}                       # per-session id counter for date inputs
+mf_records = reactive.value([])          # files uploaded on the Facilities tab
+_mf_uid = {"n": 0}
 
 def _norm_answer(num, val):
     """Comparable form of one item's answer; None means unanswered.
@@ -2147,6 +2279,30 @@ def _load_trend_file(fi):
         rec["error"] = f"Could not read file: {e}"
     return rec
 
+def _load_facility_file(fi):
+    """Read one upload for the Facilities tab (keeps answers so partial PDFs can be combined)."""
+    _mf_uid["n"] += 1
+    is_csv = fi["name"].lower().endswith(".csv")
+    rec = {"uid": _mf_uid["n"], "name": fi["name"], "size": fi.get("size", 0),
+           "kind": "csv" if is_csv else "pdf", "ok": False, "recognized": False, "error": "",
+           "facility": guess_facility_name(fi["name"]), "date": date_from_filename(fi["name"]),
+           "defaults": {}, "special": {}, "per": {}}
+    try:
+        if is_csv:
+            rec["per"] = parse_scores_csv(fi["datapath"])
+        else:
+            reader = PdfReader(fi["datapath"])
+            if not schema_applies(reader):
+                rec["error"] = "Not a recognized G-ASET fillable form"
+                return rec
+            _opts, defaults, special = read_by_schema(reader)
+            rec.update(defaults=defaults, special=special, recognized=True,
+                       per=score_values(defaults, special))
+        rec["ok"] = True
+    except Exception as e:
+        rec["error"] = f"Could not read file: {e}"
+    return rec
+
 # ---------- Event handlers ----------
 @reactive.effect
 @reactive.event(input.pdf_file)
@@ -2251,11 +2407,33 @@ def _on_ts_remove():
     uid = input.ts_remove()
     ts_records.set([r for r in ts_records.get() if r["uid"] != uid])
 
+@reactive.effect
+@reactive.event(input.mf_files)
+def _on_mf_upload():
+    existing = list(mf_records.get())
+    seen = {(r["name"], r["size"]) for r in existing}
+    for fi in input.mf_files() or []:
+        if (fi["name"], fi.get("size", 0)) not in seen:
+            existing.append(_load_facility_file(fi))
+    mf_records.set(existing)
+
+@reactive.effect
+@reactive.event(input.mf_clear)
+def _on_mf_clear():
+    mf_records.set([])
+
+@reactive.effect
+@reactive.event(input.mf_remove)
+def _on_mf_remove():
+    uid = input.mf_remove()
+    mf_records.set([r for r in mf_records.get() if r["uid"] != uid])
+
 # ---------- Report Export Reactive ----------
 
 
 EXPORT_TABS = [("assessment", "📝 Assessment"), ("scores", "📊 Scores"),
-               ("action_plan", "🧭 Action Plan"), ("trends", "📈 Trends")]
+               ("action_plan", "🧭 Action Plan"), ("trends", "📈 Trends"),
+               ("facilities", "🏥 Facilities")]
 if SHOW_DIAGNOSTICS:
     EXPORT_TABS.append(("diagnostics", "🔧 Diagnostics"))
 export_prefs = reactive.value({"tabs": ["assessment", "scores", "action_plan", "trends"],
@@ -2417,6 +2595,57 @@ def ts_dataset():
         p["overall"] = p["te"] / p["tp"] * 100 if p["tp"] else 0
     pts.sort(key=lambda p: (p["date"], p["label"]))
     return pts
+
+@reactive.calc
+def mf_names():
+    """Facility name typed for each file (falls back to the name guessed from the filename)."""
+    out = {}
+    for r in mf_records.get():
+        if not r["ok"]:
+            continue
+        try:
+            v = input[f"mf_name_{r['uid']}"]()
+        except Exception:
+            v = None
+        out[r["uid"]] = r["facility"] if v is None else v
+    return out
+
+@reactive.calc
+def mf_groups():
+    """Facilities in upload order: [{key, name, n}]."""
+    groups = {}
+    for r in mf_records.get():
+        if not r["ok"]:
+            continue
+        nm = (mf_names().get(r["uid"]) or "").strip() or r["facility"]
+        g = groups.setdefault(_fac_key(nm), {"key": _fac_key(nm), "name": nm, "n": 0})
+        g["n"] += 1
+    return list(groups.values())
+
+@reactive.calc
+def mf_ctxs():
+    out = {}
+    for g in mf_groups():
+        sid, ctx = _fac_sid(g["key"]), {}
+        for k in ("micro", "ehr"):
+            try:
+                v = input[f"mf_{k}_{sid}"]()
+            except Exception:
+                v = None
+            ctx[k] = "no" if v is False else "yes"
+        out[g["key"]] = ctx
+    return out
+
+@reactive.calc
+def mf_compiled():
+    return compile_facilities(mf_records.get(), mf_names(), mf_ctxs(), ACTION_PLAN_TEMPLATE)
+
+@reactive.calc
+def mf_labels():
+    """Display name per facility key, honouring the anonymize switch."""
+    anon = input.mf_anon()
+    return {f["key"]: (anon_label(i) if anon else f["name"])
+            for i, f in enumerate(mf_compiled()["facilities"])}
 
 @reactive.effect
 async def _push_badges():
@@ -3074,6 +3303,258 @@ with ui.navset_card_tab(id="main_tabs"):
                         "" if p["per"].get(n, (None, 0))[0] is None
                         else f"{p['per'][n][0]:g}" for p in pts])
                 yield buf.getvalue()
+
+    # ---------------- Tab: Facilities (multi-facility comparison) ----------------
+    with ui.nav_panel("🏥 Facilities", value="facilities"):
+        with ui.layout_columns(col_widths=[5, 7]):
+            with ui.card():
+                ui.card_header("📥 Add facility assessments")
+                ui.input_file("mf_files", "G-ASET PDFs and/or score CSVs",
+                              accept=[".pdf", ".csv"], multiple=True)
+                core_ui.markdown(
+                    "Upload one file per facility, or several partially completed PDFs for the same "
+                    "facility. Files with the same **facility name** are combined; where they answer "
+                    "an item differently, the newest upload is used.\n\n"
+                    "Facility names are guessed from the filenames. Check and edit them in the "
+                    "table →\n\n"
+                    "Score CSVs don't record the 35A activities or the 6C team leader, so "
+                    "recommendations that depend on them are left out for CSV-only facilities.")
+                ui.input_switch("mf_anon", "Anonymize facility names (Facility A, B, C…)", False)
+                ui.input_action_button("mf_clear", "🗑 Clear all facility files",
+                                       class_="btn-outline-danger btn-sm")
+
+            with ui.card():
+                ui.card_header("🗂 Files & facility names")
+
+                @render.ui
+                def mf_file_table():
+                    recs = mf_records.get()
+                    if not recs:
+                        return core_ui.p("No files added yet.", class_="text-muted")
+                    rows = []
+                    for r in recs:
+                        if r["ok"]:
+                            iid = f"mf_name_{r['uid']}"
+                            with reactive.isolate():          # keep typed names across re-renders
+                                try:
+                                    cur = input[iid]()
+                                except Exception:
+                                    cur = None
+                            name_cell = core_ui.input_text(
+                                iid, None, value=r["facility"] if cur is None else cur, width="100%")
+                            status = "✅ PDF" if r["kind"] == "pdf" else "✅ CSV"
+                        else:
+                            name_cell, status = core_ui.tags.small(r["error"]), "❌"
+                        rows.append(core_ui.tags.tr(
+                            core_ui.tags.td(core_ui.tags.button(
+                                "✕", type="button", class_="btn btn-outline-danger btn-sm py-0",
+                                title=f"Remove {r['name']}", aria_label=f"Remove {r['name']}",
+                                onclick=f"Shiny.setInputValue('mf_remove', {r['uid']}, "
+                                        f"{{priority: 'event'}})")),
+                            core_ui.tags.td(r["name"], style="word-break:break-all;width:40%;"),
+                            core_ui.tags.td(status, style="white-space:nowrap;"),
+                            core_ui.tags.td(name_cell)))
+                    return core_ui.div(core_ui.tags.table(
+                        core_ui.tags.thead(core_ui.tags.tr(
+                            core_ui.tags.th(""), core_ui.tags.th("File"), core_ui.tags.th("Type"),
+                            core_ui.tags.th("Facility name"))),
+                        core_ui.tags.tbody(*rows),
+                        class_="table table-sm align-middle", style="font-size:0.9em;"),
+                        class_="mf-private" if input.mf_anon() else None)
+
+                @render.ui
+                def mf_ctx_table():
+                    groups = mf_groups()
+                    if not groups:
+                        return None
+                    rows = []
+                    for g in groups:
+                        sid = _fac_sid(g["key"])
+                        cells = []
+                        for k, label in (("micro", "Microbiology lab"), ("ehr", "Electronic data")):
+                            iid = f"mf_{k}_{sid}"
+                            with reactive.isolate():
+                                try:
+                                    cur = input[iid]()
+                                except Exception:
+                                    cur = None
+                            cells.append(core_ui.tags.td(core_ui.input_checkbox(
+                                iid, label, value=True if cur is None else cur)))
+                        rows.append(core_ui.tags.tr(
+                            core_ui.tags.td(core_ui.strong(g["name"]),
+                                            core_ui.tags.small(f" · {g['n']} file(s)", class_="text-muted")),
+                            *cells))
+                    return core_ui.div(
+                        core_ui.h6("Facility context", class_="mt-2"),
+                        core_ui.tags.small("Untick a resource the facility does not have access to; "
+                                           "recommendations that depend on it are then treated as "
+                                           "not applicable for that facility.", class_="text-muted"),
+                        core_ui.tags.table(core_ui.tags.tbody(*rows),
+                                           class_="table table-sm align-middle mt-1",
+                                           style="font-size:0.9em;"),
+                        class_="mf-private" if input.mf_anon() else None)
+
+        with ui.card():
+            ui.card_header("📊 Facility comparison")
+
+            @render.ui
+            def mf_heatmap():
+                facs = mf_compiled()["facilities"]
+                if not facs:
+                    return core_ui.p("Add assessments for two or more facilities to compare them.",
+                                     class_="text-muted")
+                labels = mf_labels()
+                anon = input.mf_anon()
+                cols = ([("Overall", lambda f: f["overall"])]
+                        + [(DOMAIN_SHORT[d], lambda f, d=d: f["dpct"][d]) for d in DOMAIN_ITEMS]
+                        + [("Tier 1 complete", lambda f: f["tier1"])])
+
+                def pct_cell(v, star=False, bold=True):
+                    if v is None:
+                        return core_ui.tags.td("—", data_v="-1", style="text-align:center;")
+                    return core_ui.tags.td(
+                        f"{v:.0f}%" + ("*" if star else ""), data_v=f"{v:.4f}",
+                        style=f"background:{band_color(v)};color:{band_text_color(v)};"
+                              f"text-align:center;{'font-weight:600;' if bold else ''}{_PRINT_EXACT}")
+
+                head = [core_ui.tags.th("Facility", class_="mf-sort", data_col="0", data_type="text"),
+                        core_ui.tags.th("Files", class_="mf-sort", data_col="1",
+                                        style="text-align:center;")]
+                head += [core_ui.tags.th(c, class_="mf-sort", data_col=str(i + 2),
+                                         style="text-align:center;") for i, (c, _fn) in enumerate(cols)]
+                body = []
+                for f in sorted(facs, key=lambda f: -f["overall"]):
+                    tip = "; ".join(f["notes"]) if anon else "\n".join(f["files"] + f["notes"])
+                    name = core_ui.TagList(labels[f["key"]], " ⚠️" if f["notes"] else "")
+                    body.append(core_ui.tags.tr(
+                        core_ui.tags.td(name, data_v=labels[f["key"]].casefold(), title=tip or None),
+                        core_ui.tags.td(str(len(f["files"])), data_v=str(len(f["files"])),
+                                        style="text-align:center;"),
+                        *[pct_cell(fn(f), star=(c == "Tier 1 complete" and not f["full"]))
+                          for c, fn in cols]))
+                foot = None
+                if len(facs) > 1:
+                    foot = core_ui.tags.tfoot(core_ui.tags.tr(
+                        core_ui.tags.td(core_ui.strong("Network median")), core_ui.tags.td(""),
+                        *[pct_cell(_median([fn(f) for f in facs]), bold=True) for _c, fn in cols],
+                        style="border-top:2px solid #455a64;"))
+                notes = []
+                if any(not f["full"] for f in facs):
+                    notes.append("* CSV-only facility: Tier 1 excludes recommendations that need "
+                                 "35A activities or the 6C team leader.")
+                if any(f["notes"] for f in facs):
+                    notes.append("⚠️ Hover a facility name for notes (e.g. answers that differed "
+                                 "between its files).")
+                if len(facs) == 1:
+                    notes.append("Add at least one more facility to compare.")
+                return core_ui.TagList(
+                    core_ui.div(core_ui.tags.table(
+                        core_ui.tags.thead(core_ui.tags.tr(*head)), core_ui.tags.tbody(*body), foot,
+                        class_="table table-sm align-middle mf-sortable", style="font-size:0.9em;"),
+                        style="overflow-x:auto;"),
+                    core_ui.tags.small("Click a column header to sort. "
+                                       "Colours: ≤50% red · 51–80% yellow · >80% green.",
+                                       class_="text-muted d-block"),
+                    *[core_ui.tags.small(n, class_="text-muted d-block") for n in notes])
+
+            @render.download(label="⬇️ Comparison (CSV, long format)",
+                             filename=lambda: f"gaset_facility_comparison_{date.today().isoformat()}.csv")
+            def mf_download():
+                facs = mf_compiled()["facilities"]
+                labels = mf_labels()
+                buf = io.StringIO(); w = csv.writer(buf)
+                w.writerow(["facility", "n_files", "item", "domain", "earned", "possible"])
+                item_dom = {n: d for d, items in DOMAIN_ITEMS.items() for n in items}
+                for f in facs:
+                    for n in sorted(f["per"]):
+                        e, pmax = f["per"][n]
+                        w.writerow([labels[f["key"]], len(f["files"]), n, item_dom.get(n, ""),
+                                    "" if e is None else f"{e:g}", f"{pmax:g}"])
+                yield "﻿" + buf.getvalue()
+
+        with ui.card():
+            ui.card_header("🚩 Common gaps across facilities")
+            ui.input_select("mf_gap_tier", "Show", width="320px",
+                            choices={"all": "All tiers",
+                                     **{k: l for k, l in parse_action_template(ACTION_PLAN_TEMPLATE)[0]["tiers"]}},
+                            selected="all")
+
+            @render.ui
+            def mf_gaps():
+                comp = mf_compiled()
+                facs = comp["facilities"]
+                if len(facs) < 2:
+                    return core_ui.p("Add assessments for at least two facilities to see shared gaps.",
+                                     class_="text-muted")
+                labels = mf_labels()
+                tier_label = dict(comp["tiers"])
+                rows = network_gaps(comp)
+                if input.mf_gap_tier() != "all":
+                    rows = [r for r in rows if r["tier"] == input.mf_gap_tier()]
+                open_rows = [r for r in rows if r["pct_open"] > 0]
+                n_done = len(rows) - len(open_rows)
+                body = []
+                for r in open_rows:
+                    n = r["n"]
+                    who = lambda o: ", ".join(labels[f["key"]] for f in facs
+                                              if f["outcomes"].get(r["id"]) == o) or "none"
+                    bar = core_ui.div(
+                        *[core_ui.div(style=f"width:{r[k] / n * 100:.1f}%;background:{col};")
+                          for k, col in (("gap", "#c62828"), ("partial", "#ef6c00"), ("met", "#2e7d32"))
+                          if r[k]],
+                        title=f"Not in place: {who('gap')}\nPartially: {who('partial')}\n"
+                              f"In place: {who('met')}",
+                        style=f"display:flex;height:14px;border-radius:3px;overflow:hidden;"
+                              f"min-width:120px;{_PRINT_EXACT}")
+                    body.append(core_ui.tags.tr(
+                        core_ui.tags.td(r["title"]),
+                        core_ui.tags.td(tier_label.get(r["tier"], r["tier"]), style="white-space:nowrap;"),
+                        core_ui.tags.td(_domain_name(r["domain"]), style="white-space:nowrap;"),
+                        core_ui.tags.td(bar),
+                        core_ui.tags.td(f"{r['gap']} ({r['gap'] / n * 100:.0f}%)", style="text-align:center;"),
+                        core_ui.tags.td(f"{r['partial']} ({r['partial'] / n * 100:.0f}%)",
+                                        style="text-align:center;"),
+                        core_ui.tags.td(str(n), style="text-align:center;")))
+                if not body:
+                    return core_ui.p("✅ Every recommendation shown is fully in place at every facility.",
+                                     style="color:#2e7d32;font-weight:600;")
+                return core_ui.TagList(
+                    core_ui.p("Recommendations ranked by the share of facilities where they are not "
+                              "fully in place. Hover a bar to see which facilities.",
+                              class_="text-muted small mb-1"),
+                    core_ui.div(core_ui.tags.table(
+                        core_ui.tags.thead(core_ui.tags.tr(
+                            core_ui.tags.th("Recommendation"), core_ui.tags.th("Tier"),
+                            core_ui.tags.th("Domain"), core_ui.tags.th("Network status"),
+                            core_ui.tags.th("🔴 Not in place", style="text-align:center;"),
+                            core_ui.tags.th("🟠 Partially", style="text-align:center;"),
+                            core_ui.tags.th("Facilities assessed", style="text-align:center;"))),
+                        core_ui.tags.tbody(*body),
+                        class_="table table-sm align-middle", style="font-size:0.9em;"),
+                        style="overflow-x:auto;"),
+                    core_ui.tags.small(f"{n_done} recommendation(s) are fully in place at every facility "
+                                       "and are not listed. Facilities where a recommendation is not "
+                                       "applicable are not counted for it.",
+                                       class_="text-muted d-block"))
+
+            @render.download(label="⬇️ Common gaps (CSV)",
+                             filename=lambda: f"gaset_common_gaps_{date.today().isoformat()}.csv")
+            def mf_gaps_download():
+                comp = mf_compiled()
+                labels = mf_labels()
+                tier_label = dict(comp["tiers"])
+                buf = io.StringIO(); w = csv.writer(buf)
+                w.writerow(["rec_id", "recommendation", "tier", "domain", "facilities_assessed",
+                            "not_in_place", "partially_in_place", "in_place",
+                            "pct_not_fully_in_place", "facilities_not_in_place",
+                            "facilities_partially_in_place"])
+                for r in network_gaps(comp):
+                    who = lambda o: "; ".join(labels[f["key"]] for f in comp["facilities"]
+                                              if f["outcomes"].get(r["id"]) == o)
+                    w.writerow([r["id"], r["title"], tier_label.get(r["tier"], r["tier"]),
+                                _domain_name(r["domain"]), r["n"], r["gap"], r["partial"], r["met"],
+                                f"{r['pct_open']:.0f}", who("gap"), who("partial")])
+                yield "﻿" + buf.getvalue()
 
     # ---------------- Tab 5: Diagnostics ----------------
     if SHOW_DIAGNOSTICS:
