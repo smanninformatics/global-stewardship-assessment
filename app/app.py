@@ -391,6 +391,11 @@ details.ap-tier > summary { list-style: none; }
 details.ap-tier > summary::-webkit-details-marker { display: none; }
 details.ap-tier .ap-chev { display: inline-block; width: 1em; margin-right: 6px; transition: transform .15s; }
 details.ap-tier[open] .ap-chev { transform: rotate(90deg); }
+.ap-hide-gap details.ap-tier > .ap-card[data-outcome="gap"],
+.ap-hide-partial details.ap-tier > .ap-card[data-outcome="partial"] { display: none !important; }
+.ap-filter-empty { display: none; }
+.ap-filter-empty.ap-show { display: block; }
+.ap-only-selected .ap-filter-empty,
 .ap-only-selected .ap-card:not(.ap-selected),
 .ap-only-selected .ap-tier-empty,
 .ap-only-selected .ap-hidden-list,
@@ -430,6 +435,7 @@ document.addEventListener('click', function (e) {
 core_ui.tags.script("""
 (function () {
     window._apOnly = false;
+    window._apShown = ['gap', 'partial'];   // statuses shown by the status filter
     const openTiers = new Set();          // tiers the user expanded; survives plan re-renders
     document.addEventListener('toggle', function (e) {
         const d = e.target;
@@ -443,6 +449,15 @@ core_ui.tags.script("""
             if (openTiers.has(d.dataset.tier)) d.open = true;
         });
         root.classList.toggle('ap-only-selected', !!window._apOnly);
+        root.classList.toggle('ap-hide-gap', !window._apShown.includes('gap'));
+        root.classList.toggle('ap-hide-partial', !window._apShown.includes('partial'));
+        root.querySelectorAll('details.ap-tier').forEach(t => {
+            const note = t.querySelector(':scope > .ap-filter-empty');
+            if (!note) return;
+            const visible = Array.from(t.querySelectorAll(':scope > .ap-card'))
+                .some(c => window._apShown.includes(c.dataset.outcome));
+            note.classList.toggle('ap-show', !visible);
+        });
         root.querySelectorAll('.ap-card').forEach(card => {
             const cb = card.querySelector('input[type="checkbox"][id^="ap_sel_"]');
             card.classList.toggle('ap-selected', !!(cb && cb.checked));
@@ -460,6 +475,10 @@ core_ui.tags.script("""
     });
     $(document).on('shiny:value', function (e) {
         if (e.name === 'action_plan_view') setTimeout(refresh, 50);
+    });
+    Shiny.addCustomMessageHandler('ap_status_filter', function (msg) {
+        window._apShown = msg.shown || [];
+        refresh();
     });
     Shiny.addCustomMessageHandler('ap_only_selected', function (msg) {
         window._apOnly = !!msg.on;
@@ -1239,6 +1258,13 @@ def _sync_plan_inputs():
         plan_store.set(store)
 
 @reactive.effect
+async def _push_status_filter():
+    shown = list(input.ap_status_filter() or [])
+    session = get_current_session()
+    if session is not None:
+        await session.send_custom_message("ap_status_filter", {"shown": shown})
+
+@reactive.effect
 async def _push_only_selected():
     on = bool(input.ap_only_selected())
     session = get_current_session()
@@ -1369,7 +1395,7 @@ def _rec_card(r, entry=None):
         class_="ap-card" + (" ap-selected" if selected else ""),
         style=f"border:1px solid #dde3ea;border-left:5px solid {col};border-radius:6px;"
               f"padding:10px 14px;margin-bottom:10px;break-inside:avoid;{_PRINT_EXACT}",
-        **{"data-rec": r["id"]})
+        **{"data-rec": r["id"], "data-outcome": r["outcome"]})
 
 def _plan_summary(ev, te, tp, ctx):
     overall = te / tp * 100 if tp else 0
@@ -3031,6 +3057,10 @@ with ui.navset_card_tab(id="main_tabs"):
                     "Does the facility have access to electronic data sources "
                     "(e.g., electronic health record, electronic pharmacy or laboratory data)?",
                     {"yes": "Yes", "no": "No"}, selected="yes", inline=True)
+                ui.input_checkbox_group(
+                    "ap_status_filter", "Show recommendations that are",
+                    {"gap": "🔴 Not in place", "partial": "🟠 Partially in place"},
+                    selected=["gap", "partial"])
                 ui.input_switch("ap_show_completed", "Expand completed recommendations", False)
                 core_ui.tags.small("Recommendations that depend on a resource answered “No” are "
                                    "hidden and excluded from tier progress.", class_="text-muted")
@@ -3108,6 +3138,9 @@ with ui.navset_card_tab(id="main_tabs"):
                         tier_parts = [_tier_banner(t)]
                         if t["gaps"]:
                             tier_parts.extend(_rec_card(r, entry(r)) for r in t["gaps"])
+                            tier_parts.append(core_ui.p(
+                                "No recommendations in this tier match the status filter.",
+                                class_="ap-filter-empty text-muted small"))
                         else:
                             tier_parts.append(core_ui.p(
                                 "✅ All recommendations in this tier are complete.",
