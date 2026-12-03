@@ -678,6 +678,73 @@ THIRTYFIVE_LABELS = [
 ]
 
 # Checkbox values are stable codes; labels are display-only
+ITEM_TEXT_EN = {   # standard English item wording (used when no fillable PDF text is available)
+    1: '1. Is antibiotic stewardship identified as a priority by the healthcare facility management/leadership?',
+    2: '2. Are antibiotic stewardship activities included in healthcare facility annual plans with key performance indicators?',
+    3: '3. Does your healthcare facility have an antibiotic stewardship committee that reviews policies, procedures, treatment guidelines, and operational considerations related to antibiotic stewardship?',
+    5: '5. Does the antibiotic stewardship committee meet on a regular basis (minimum quarterly)?',
+    7: '7. Does the antibiotic stewardship team meet on a regular basis?',
+    8: '8. Does the antibiotic stewardship committee or team have authority to make decisions about policies or procedures related to antibiotic use at your healthcare facility?',
+    10: '10. Does the healthcare facility participate in any external networks (e.g., multicenter studies, research or quality improvement collaboratives, data sharing consortiums) related to antibiotic stewardship?',
+    12: '12. Is the evidence related to the safety, efficacy, and cost of new antibiotics evaluated before adding to the formulary at your healthcare facility?',
+    13: '13. Has the healthcare facility allocated human and financial resources to conduct antibiotic stewardship activities?',
+    15: '15. Does the antibiotic stewardship team have an office or physical space to perform antibiotic stewardship activities?',
+    16: '16. Does the antibiotic stewardship team have the basic equipment (e.g., telephone, computer) to perform antibiotic stewardship activities?',
+    17: '17. Does your healthcare facility have information and decision support systems (tools embedded in the electronic health record to guide clinical decision making) in place to support antibiotic stewardship activities (e.g., review and optimization of antibiotic prescriptions, pre-authorization)?',
+    20: '20. Does the antibiotic stewardship team have access to updated evidence in the form of peer-reviewed scientific literature (e.g., published research)?',
+    21: '21. Does the healthcare facility have access to laboratory and imaging services (on-site or off-site) that can be used to support antibiotic stewardship interventions?',
+    22: '22. Is the clinical microbiology laboratory used by your healthcare facility (on-site or off-site) open 24 hours per day to receive, process, and report microbiologic specimens?',
+    23: '23. Is the clinical microbiology laboratory used by your healthcare facility (on-site or off-site) accredited?',
+    24: '24. Does the clinical microbiology laboratory used by your healthcare facility (on-site or off-site) have a quality control system?',
+    25: '25. Does the clinical microbiology laboratory used by your healthcare facility (on-site or off-site) have an electronic laboratory information system?',
+    26: '26. Does the healthcare facility provide training on antibiotic stewardship (e.g., optimizing antibiotic use) in the staff induction training (e.g., new-hire training)?',
+    27: '27. Does the healthcare facility offer continuous in-service training or continuous professional development on antibiotic stewardship and IPC to staff?',
+    28: '28. Does your healthcare facility provide training on antibiotic stewardship to students or trainees rotating at your healthcare facility?',
+    29: '29. Does the healthcare facility provide training for the antibiotic stewardship team on antibiotic stewardship/IPC?',
+    30: '30. Does your healthcare facility provide patients and/or families with education about antibiotics?',
+    33: '33. Are the guidelines reviewed and updated periodically based on availability of new evidence, with changes communicated to prescribers?',
+    34: '34. Does the antibiotic stewardship team use the healthcare facility antibiogram to modify treatment guidelines?',
+    36: '36. Are there standardized operating procedures for specific antibiotic stewardship activities (e.g., audit and feedback, guideline development, testing protocols) at your healthcare facility?',
+    39: '39. Does the healthcare facility have a formulary/ list of approved antibiotics for use based on the national formulary?',
+    40: '40. Does the healthcare facility formulary specify lists of restricted antibiotics that require approval by a designated team or person (pre-authorization)?',
+    41: '41. Does the approval of restricted antibiotics take place throughout the workday?',
+    42: '42. Does the healthcare facility communicate modifications to the antibiotic formulary to prescribers?',
+    44: '44. Does your healthcare facility have a policy that requires prescribers to document antibiotic dose, duration, and indication in the medical record?',
+    45: '45. Does the clinical microbiology laboratory used by your healthcare facility (on-site or off-site) utilize rapid diagnostic testing to facilitate early antibiotic adjustments?',
+    46: '46. Does the clinical microbiology laboratory used by your healthcare facility (on-site or off-site) have technology to identify the most relevant resistance mechanisms (e.g., extended spectrum beta-lactamases, carbapenemases)?',
+    47: '47. Does the clinical microbiology laboratory used by your healthcare facility (on-site or off-site) provide culture and susceptibility results to prescribers in a timely manner (e.g., within 72 hours)?',
+    48: '48. Does the clinical microbiology laboratory used by your healthcare facility (on-site or off-site) utilize selective or cascading antibiotic susceptibility testing reporting (e.g., not reporting an antibiotic that would not be appropriate for the source, not reporting a broad-spectrum antibiotic when a narrower spectrum is available)?',
+    49: '49. Does the clinical microbiology laboratory used by your healthcare facility (on-site or off-site) put comments in culture results to improve antibiotic prescribing?',
+    50: '50. Does the antibiotic stewardship team communicate the emergence of new antibiotic resistance (mechanisms or patterns based on antibiotic susceptibility testing) to prescribers?',
+    51: '51. Has the antibiotic stewardship team conducted an analysis of the barriers, challenges, and opportunities for antibiotic stewardship implementation at your healthcare facility?',
+    52: '52. Are regular prescription audits, point prevalence surveys to assess the appropriateness of antibiotic prescribing, undertaken at the facility by the antibiotic stewardship committee or relevant team?',
+    53: '53. Does the healthcare facility regularly monitor and report the quantity and types of antibiotic use (purchased, prescribed, or dispensed)?',
+    55: '55. Does the antibiotic stewardship team develop action plans to address the problems identified related to optimization of antibiotic use (e.g., increase in the consumption of broad-spectrum antibiotics)?',
+    56: '56. Does the antibiotic stewardship team monitor compliance with at least one specific antibiotic stewardship activity (e.g., compliance with treatment guidelines) at the healthcare facility?',
+    57: '57. Does the antibiotic stewardship committee or team implement strategies (e.g., presentation to healthcare workers on implementation of new infectious disease treatment guidelines) to increase compliance with prioritized antibiotic stewardship activities?',
+    60: '60. Does the healthcare facility regularly monitor shortages/ stockouts of essential antibiotics?',
+    61: '61. Does your healthcare facility monitor shortages/stockouts of laboratory supplies (e.g., reagents, plates)?',
+    62: '62. Is there a mechanism to report concerns about substandard quality of antibiotics (e.g., falsified antibiotics) and diagnostics?',
+    63: '63. Does the antibiotic stewardship committee or team regularly monitor and report antibiotic susceptibility and resistance rates for a range of key indicator bacteria?',
+    64: '64. Does the antibiotic stewardship team communicate findings from audits/reviews of the quality/appropriateness of antibiotic use to prescribers along with specific action points?',
+    65: '65. Does the antibiotic stewardship team report metrics used to assess the impact of antibiotic stewardship activities to healthcare facility management/leadership?',
+    66: '66. Does the healthcare facility develop and aggregate an antibiogram and regularly update it?',
+    4: '4. Who are the members of the antibiotic stewardship committee at your healthcare facility (select all that apply)?',
+    9: '9. Which hospital department(s) or healthcare teams does your antibiotic stewardship committee or team collaborate with (select all that apply)?',
+    11: '11. Who is involved in antibiotic formulary/procurement decisions at your healthcare facility (select all that apply)?',
+    14: '14. Which of the following are physically present at your healthcare facility (select all that apply)?',
+    18: '18. Which of the following can the antibiotic stewardship team access (select all that apply)?',
+    19: '19. Which data are available electronically at your healthcare facility (select all that apply)?',
+    31: '31. Which of the following treatment guidelines exist at your health-care facility (select all that apply)?',
+    32: '32. Which of the following is/are included in treatment guidelines at your healthcare facility (select all that apply)?',
+    37: '37. Does the activity report produced by the antibiotic stewardship committee or team include the following (select all that apply)?',
+    38: '38. Who is the antibiotic stewardship activity report disseminated to (select all that apply)?',
+    43: '43. Do nurses at your healthcare facility do any of the following antibiotic stewardship activities (select all that apply)?',
+    54: '54. What metric does the antibiotic stewardship team use to measure antibiotic use or consumption at your healthcare facility (select all that apply)?',
+    58: '58. Which of the following metrics are monitored by the antibiotic stewardship team to assess the impact of antibiotic stewardship activities (select all that apply)?',
+    59: '59. Which data can be stratified by hospital unit/ward at your healthcare facility (select all that apply)?',
+}
+
 SIX_A_CHOICES = {str(i): lab for i, lab in enumerate(SIX_A_LABELS)}
 THIRTYFIVE_CHOICES = {l: f"{l}. {lab}" for l, lab in zip(THIRTYFIVE_LETTERS, THIRTYFIVE_LABELS)}
 
@@ -1497,6 +1564,24 @@ def read_by_schema(reader):
     special["6C"] = _read_6c(fields)
     return options, defaults, special
 
+FLATTENED_HELP = (
+    "This PDF has no fillable form fields. It looks like a printed or flattened copy (e.g. saved "
+    "with Print → Save as PDF), so its answers are only drawn on the page and can't be read. "
+    "Ask for the original file saved with the Download/Save button in Chrome or Edge, or with "
+    "Save in Adobe Acrobat/Reader (not Print).")
+
+def unrecognized_reason(reader, blank_hint=False):
+    """Why a PDF can't be scored, in words a facility can act on."""
+    try:
+        n = len(reader.get_fields() or {})
+    except Exception:
+        n = 0
+    if n == 0:
+        return FLATTENED_HELP + (" Or use “📝 Start a blank assessment” to enter the answers by hand."
+                                 if blank_hint else "")
+    return (f"Not the standard G-ASET fillable form ({n} form fields found, but not the expected "
+            "names).")
+
 def schema_applies(reader):
     try:
         names = set((reader.get_fields() or {}).keys())
@@ -2215,6 +2300,8 @@ def _read_pdf_file(fi):
             rec.update(recognized=True, defaults=defaults, special=special,
                        n_answered=sum(1 for n in CANONICAL
                                       if _norm_answer(n, defaults.get(n)) is not None))
+        else:
+            rec["reason"] = unrecognized_reason(reader, blank_hint=True)
     except Exception as e:
         rec["error"] = f"Could not read file: {e}"
     return rec
@@ -2276,7 +2363,10 @@ def _rebuild_assessment(lang_choice):
             merged = merge_pdf_answers(files, conflict_choices.get())
         good = merged["good"]
         base = good[0] if good else files[0]
-        lang = lang_choice if lang_choice and lang_choice != "auto" else detect_language(base["text"])
+        if lang_choice and lang_choice != "auto":
+            lang = lang_choice
+        else:
+            lang = detect_language(base["text"]) if base["text"].strip() else "en"
         current_lang.set(lang)
         cfg = LANGS[lang]
         if not good:
@@ -2286,7 +2376,8 @@ def _rebuild_assessment(lang_choice):
 
         geo_defaults.set(merged["defaults"])
         pdf_special.set(merged["special"])
-        stems = parse_stems_all(base["text"], cfg)
+        stems = parse_stems_all(base["text"], cfg) if base["text"].strip() else {}
+        stems = {**ITEM_TEXT_EN, **stems}         # PDF wording wins; built-in English fills gaps
         item_stems.set(stems)
         radio_choices = {
             "yes": next((c for c in ["Sí", "Si", "Yes", "Oui", "Sim"]
@@ -2326,6 +2417,14 @@ def _rebuild_assessment(lang_choice):
         pdf_meta.set({"error": f"{e}\n{traceback.format_exc()}"})
         parsed_domains.set([]); geo_defaults.set({}); pdf_special.set({})
 
+def _blank_record():
+    """A file-less record so an assessment can be entered by hand."""
+    _pdf_uid["n"] += 1
+    return {"uid": _pdf_uid["n"], "name": "Manual entry (blank form)", "size": 0, "pages": 0,
+            "text": "", "fields": [], "recognized": True, "error": "", "manual": True,
+            "defaults": {n: (None if CANONICAL[n]["type"] == "ypn" else []) for n in CANONICAL},
+            "special": {"6C": None}, "n_answered": 0}
+
 def _push_form_value(num, val):
     """Set one Assessment input to a (merged) PDF value without re-rendering the form."""
     if CANONICAL[num]["type"] == "ypn":
@@ -2345,7 +2444,7 @@ def _load_trend_file(fi):
         else:
             reader = PdfReader(fi["datapath"])
             if not schema_applies(reader):
-                rec["error"] = "Not a recognized G-ASET fillable form"
+                rec["error"] = unrecognized_reason(reader)
                 return rec
             _opts, defaults, special = read_by_schema(reader)
             per = score_values(defaults, special)
@@ -2375,7 +2474,7 @@ def _load_facility_file(fi):
         else:
             reader = PdfReader(fi["datapath"])
             if not schema_applies(reader):
-                rec["error"] = "Not a recognized G-ASET fillable form"
+                rec["error"] = unrecognized_reason(reader)
                 return rec
             _opts, defaults, special = read_by_schema(reader)
             rec.update(defaults=defaults, special=special, recognized=True,
@@ -2421,6 +2520,19 @@ def _on_pdf_remove():
     pdf_files.set([f for f in pdf_files.get() if f["uid"] != uid])
     conflict_choices.set({n: u for n, u in conflict_choices.get().items() if u != uid})
     _rebuild_assessment(_lang_choice())
+
+@reactive.effect
+@reactive.event(input.start_blank)
+def _on_start_blank():
+    files = list(pdf_files.get())
+    if any(f.get("manual") for f in files):
+        core_ui.notification_show("A blank assessment is already open on the Assessment tab.",
+                                  type="message", duration=4)
+        return
+    files.append(_blank_record())
+    pdf_files.set(files)
+    _rebuild_assessment(_lang_choice())
+    form_locked.set(False)                    # answers are typed in, so open the form for editing
 
 @reactive.effect
 @reactive.event(input.pdf_clear)
@@ -2807,6 +2919,11 @@ with ui.sidebar():
     core_ui.tags.small("Upload one or more G-ASET PDFs. Partially completed forms are combined "
                        "into one facility assessment; files are added to the current set.",
                        class_="text-muted d-block mb-2")
+    ui.input_action_button("start_blank", "📝 Start a blank assessment",
+                           class_="btn-outline-primary btn-sm", width="100%")
+    core_ui.tags.small("No fillable PDF (e.g. a printed copy or paper form)? Start a blank "
+                       "assessment and enter the answers by hand.",
+                       class_="text-muted d-block mb-2 mt-1")
     ui.input_select("lang_override", "Language / Idioma / Langue / Idioma:",
                     choices={"auto": "Auto-detect", **{c: v["name"] for c, v in LANGS.items()}},
                     selected="auto")
@@ -2875,12 +2992,15 @@ with ui.navset_card_tab(id="main_tabs"):
                 n_items = len(CANONICAL)
                 rows = []
                 for i, f in enumerate(files, 1):
-                    if f["recognized"]:
+                    if f.get("manual"):
+                        status = "📝 Entered by hand on this tab"
+                    elif f["recognized"]:
                         status = f"✅ {f['n_answered']} of {n_items} items answered"
                     elif f["error"]:
                         status = f"❌ {f['error']}"
                     else:
-                        status = "❌ Not recognized as the standard G-ASET fillable form — ignored"
+                        status = f"❌ {f.get('reason') or 'Not the standard G-ASET fillable form'} "\
+                                 "This file is ignored."
                     rows.append(core_ui.tags.tr(
                         core_ui.tags.td(core_ui.tags.button(
                             "✕", type="button", class_="btn btn-outline-danger btn-sm py-0",
@@ -2888,7 +3008,7 @@ with ui.navset_card_tab(id="main_tabs"):
                             onclick=f"Shiny.setInputValue('pdf_remove', {f['uid']}, {{priority: 'event'}})")),
                         core_ui.tags.td(f"📄{i}", style="white-space:nowrap;"),
                         core_ui.tags.td(f["name"], style="word-break:break-all;"),
-                        core_ui.tags.td(str(f["pages"]), style="text-align:center;"),
+                        core_ui.tags.td(str(f["pages"]) if f["pages"] else "—", style="text-align:center;"),
                         core_ui.tags.td(core_ui.tags.small(status))))
                 table = core_ui.tags.table(
                     core_ui.tags.thead(core_ui.tags.tr(
@@ -2905,8 +3025,9 @@ with ui.navset_card_tab(id="main_tabs"):
                 if not good:
                     hint = " See the Diagnostics tab." if SHOW_DIAGNOSTICS else ""
                     return core_ui.TagList(table, core_ui.p(
-                        f"⚠️ None of the uploaded PDFs is the standard G-ASET fillable form. "
-                        f"Scoring is unavailable.{hint}", style="color:#c62828; font-weight:600;"),
+                        "⚠️ None of the uploaded PDFs can be scored; see the reason next to each "
+                        f"file above. You can also start a blank assessment from the sidebar.{hint}",
+                        style="color:#c62828; font-weight:600;"),
                         clear_btn)
                 n_answered = sum(1 for n in CANONICAL if merged["sources"].get(n))
                 n_conf = len(merged["conflicts"])
@@ -2922,7 +3043,7 @@ with ui.navset_card_tab(id="main_tabs"):
                         f"{n_answered} of {n_items} items answered{conf_txt}. "
                         "Each score badge shows which file (📄#) supplied the answer.",
                         class_="mb-1")
-                n_blank = merged["n_blank"]
+                n_blank = merged["n_blank"] if any(not f.get("manual") for f in good) else 0
                 blank = core_ui.p(
                     f"⚠️ {n_blank} Yes/Partial/No item(s) were blank in "
                     + ("the PDF" if len(good) == 1 else "every PDF")
